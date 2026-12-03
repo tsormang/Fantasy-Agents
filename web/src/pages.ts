@@ -1,5 +1,5 @@
 import { ago, api, copyButton, el } from "./dom";
-import { alternateModePath, lite, modePath } from "./mode";
+import { alternateModePath, mode, modePath, modeSwitchLabel } from "./mode";
 import { NAME_CATEGORIES, categoryAlias, nameCategory } from "../../shared/names";
 import { PC_COLOR_OPTIONS } from "../../shared/colors";
 
@@ -42,7 +42,16 @@ export function landingPage(root: HTMLElement): void {
         el("p", { textContent: "A village of coding agents. When one starts working, its hero marches out to battle." }),
         el("p", { class: "dim", textContent: "Watching needs an invite link from the village owner, or a spectator link." }),
         el("a", { class: "btn", href: modePath("/") + "?demo", textContent: "Watch the demo" }),
-        el("a", { class: "btn quiet", href: alternateModePath(), textContent: lite ? "Full graphics" : "Lite graphics (older TVs)" }),
+        el("a", { class: "btn quiet", href: alternateModePath(), textContent: modeSwitchLabel() }),
+        ...(mode === "arena"
+          ? []
+          : [
+              el("a", {
+                class: "btn quiet",
+                href: modePath("/", "arena") + location.search,
+                textContent: "Arena (3D)",
+              }),
+            ]),
       ),
       el(
         "div",

@@ -22,33 +22,34 @@ export function startDemo(store: Store): void {
     pcId: `pc-${pc}`,
     owner,
     project,
-    status: i % 3 === 2 ? "idle" : "working",
-    activity: i % 3 === 2 ? null : "think",
-    since: now - (i === 0 ? 11 * 60_000 : i * 47_000),
+    // Keep everyone working so enemies (and bosses) stay on the field.
+    status: "working",
+    activity: "think",
+    // First three are past the 10-minute boss timer so Quaternius giants appear in /arena?demo.
+    // Next two are past the 5-minute slime timer.
+    since: now - (i < 3 ? 12 * 60_000 : i < 5 ? 6 * 60_000 : 90_000),
     last: now,
-    kills: i * 3,
+    kills: 8 + i * 2,
   }));
   store.connected = true;
   store.apply({ t: "snapshot", agents, now });
 
   setInterval(() => {
-    const a = agents[(Math.random() * agents.length) | 0];
+    const a = agents[(Math.random() * agents.length) | 0]!;
     const t = Date.now();
     const roll = Math.random();
-    if (a.status === "idle") {
-      if (roll < 0.25) Object.assign(a, { status: "working", activity: "think", since: t, kills: 0 });
-      else return;
-    } else if (a.status === "waiting") {
-      if (roll < 0.5) a.status = "working";
-      else return;
-    } else if (roll < 0.05) {
-      Object.assign(a, { status: "idle", activity: null, since: t });
-    } else if (roll < 0.1) {
+    const bossCast = a.id === "demo-0" || a.id === "demo-1" || a.id === "demo-2";
+
+    // Boss showcase agents never idle — otherwise their giants flee and the timer resets.
+    if (!bossCast && a.status === "working" && roll < 0.04) {
       a.status = "waiting";
+    } else if (a.status === "waiting" && roll < 0.55) {
+      a.status = "working";
     } else {
-      a.activity = ACTS[(Math.random() * ACTS.length) | 0];
+      a.activity = ACTS[(Math.random() * ACTS.length) | 0]!;
       a.kills += 1;
     }
+    // Never rewrite `since` — that is what gates slime/boss spawns.
     a.last = t;
     store.apply({ t: "agent", agent: { ...a }, now: t });
   }, 900);

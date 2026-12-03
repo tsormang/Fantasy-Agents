@@ -10,5 +10,10 @@ dist/
 /fa.mjs
 # full Tiny Swords download; the game uses the subset in web/src/assets/ts
 /Tiny Swords/
+/Mystic Woods/
+/Enemy Packs/
 # Tiny Swords sheets copied in by scripts/import-art.mjs; the licence forbids redistributing them
 /web/src/assets/ts/
+# Kenney / KayKit CC0 packs for /arena (download yourself; runtime copy is also ignored)
+/Kenney Arena/
+/web/src/assets/arena/

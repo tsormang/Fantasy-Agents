@@ -2,6 +2,7 @@
 import type { Activity, AgentState } from "../../../shared/protocol";
 import { pcColorIndex } from "../../../shared/colors";
 import { ago } from "../dom";
+import { isEnemyEnabled } from "../enemy-preferences";
 import { type Strip, U, drawStrip, frameCount, img, loaded } from "./art";
 import { describe } from "./describe";
 import { type Sprite, hash, textSprite } from "./pix";
@@ -16,13 +17,17 @@ import {
   type EnemyKind,
   type HeroClass,
   PC_COLORS,
+  SLIME_DEATH,
+  SLIME_HP,
   WISP,
   enemySprites,
   heroSprites,
+  randomNormalEnemy,
 } from "./sprites";
 import type { Layout, Prop, Pt } from "./world";
 
 const BOSS_AFTER_MS = 10 * 60_000;
+const SLIME_AFTER_MS = 5 * 60_000;
 const RANGED: Record<HeroClass, boolean> = { monk: true, archer: true, warrior: false };
 /** Height above the feet of the middle of a figure, where blows land. */
 const MID = 10;
@@ -55,6 +60,8 @@ interface Hero {
   wispT: number;
   specials: Activity[];
   seenKills: number;
+  /** Status start for which this hero has already received its slime encounter. */
+  slimeSince: number | null;
 }
 
 interface Enemy {
@@ -145,6 +152,11 @@ export class Sim {
 
   setLayout(L: Layout): void {
     this.L = L;
+    // Resizing clears foes; allow an undefeated slime to return in the new layout.
+    for (const e of this.enemies) {
+      const h = this.heroes.get(e.owner);
+      if (e.kind === "slime" && e.state !== "flee" && h) h.slimeSince = null;
+    }
     this.enemies = [];
     this.shots = [];
     for (const h of this.heroes.values()) {
@@ -199,6 +211,7 @@ export class Sim {
           wispT: 0,
           specials: [],
           seenKills: a.kills,
+          slimeSince: null,
         };
         this.heroes.set(a.id, h);
         if (!this.first) this.poof(h.x, h.y - MID, "#b46cff", 14);
@@ -347,10 +360,14 @@ export class Sim {
   private fight(h: Hero, dt: number, now: number): void {
     // keep the right number of foes coming
     const mine = this.enemies.filter((e) => e.owner === h.id && e.state !== "flee");
-    const wantBoss = now - h.a.since > BOSS_AFTER_MS;
+    if (isEnemyEnabled("slime") && now - h.a.since >= SLIME_AFTER_MS && h.slimeSince !== h.a.since && !mine.some((e) => e.kind === "slime")) {
+      this.spawn(h, "slime");
+      h.slimeSince = h.a.since;
+    }
+    const wantBoss = isEnemyEnabled("boss") && now - h.a.since > BOSS_AFTER_MS;
     const want = 1 + Math.min(2, Math.floor(h.a.kills / 6)) + (wantBoss ? 1 : 0);
     h.spawnT -= dt;
-    if (mine.length < want && h.spawnT <= 0) {
+    if (mine.filter((e) => e.kind !== "slime").length < want && h.spawnT <= 0) {
       h.spawnT = 0.7 + Math.random() * 0.9;
       this.spawn(h, wantBoss && !mine.some((e) => e.kind === "boss") ? "boss" : null);
     }
@@ -381,7 +398,8 @@ export class Sim {
     const sp = this.L.spawns;
     const order = sp.map((p, i) => ({ i, d: dist(p, h) + Math.random() * 120 })).sort((a, b) => a.d - b.d);
     const idx = order[0].i;
-    const kind: EnemyKind = force ?? (idx === 0 ? "lancer" : idx === 1 ? "raider" : Math.random() < 0.6 ? "raider" : "lancer");
+    const kind = force ?? randomNormalEnemy();
+    if (!kind || !isEnemyEnabled(kind)) return;
     const p = sp[idx];
     this.enemies.push({
       owner: h.id,
@@ -389,7 +407,7 @@ export class Sim {
       spr: enemySprites(kind),
       x: p.x + (Math.random() - 0.5) * 6,
       y: p.y + (Math.random() - 0.5) * 6,
-      hp: kind === "boss" ? 1e9 : kind === "lancer" ? 3 : 2,
+      hp: kind === "boss" ? 1e9 : kind === "slime" ? SLIME_HP : kind === "lancer" ? 3 : 2,
       angle: Math.random() * Math.PI * 2,
       state: "approach",
       fleeTo: p,
@@ -409,12 +427,16 @@ export class Sim {
       e.flashT = Math.max(0, e.flashT - dt);
       e.atkT = Math.max(0, e.atkT - dt);
       const h = this.heroes.get(e.owner);
+      if (!isEnemyEnabled(e.kind)) {
+        if (e.kind === "slime" && h) h.slimeSince = null;
+        continue;
+      }
       const wanted = h && h.inField && (h.a.status === "working" || h.a.status === "waiting");
       if (!wanted && e.state !== "flee") {
         e.state = "flee";
         e.fleeTo = this.L.spawns.reduce((a, b) => (dist(b, e) < dist(a, e) ? b : a));
       }
-      const base = e.kind === "raider" ? 32 : e.kind === "lancer" ? 24 : 18;
+      const base = e.kind === "boss" || e.kind === "slime" ? 18 : e.kind === "lancer" ? 24 : 32;
       if (e.state === "flee") {
         this.stepToward(e, e.fleeTo, base * 2.4 * dt);
         e.walkT += dt * 2;
@@ -424,7 +446,7 @@ export class Sim {
       }
       const waiting = h!.a.status === "waiting";
       if (waiting) e.angle += dt * 0.9;
-      const reach = (e.kind === "boss" ? 30 : 19) + (waiting ? 12 : 0);
+      const reach = (e.kind === "boss" ? 30 : e.kind === "slime" ? 26 : 19) + (waiting ? 12 : 0);
       const goal = { x: h!.x + Math.cos(e.angle) * reach, y: h!.y + Math.sin(e.angle) * reach * 0.6 };
       const d = dist(e, goal);
       if (d > 1.5) {
@@ -435,7 +457,7 @@ export class Sim {
       if (e.state === "fight") {
         e.facing = h!.x >= e.x ? 1 : -1;
         e.cooldown -= dt;
-        if (e.cooldown <= 0 && !waiting) {
+        if (e.cooldown <= 0 && e.atkT <= 0 && !waiting) {
           e.cooldown = 1.1 + Math.random() * 0.9;
           e.atkT = e.spr.attackTime;
         }
@@ -501,9 +523,11 @@ export class Sim {
       default:
         this.spark(x, y, "#f4efe6", 2, 30);
     }
-    e.hp -= act ? 99 : 1;
+    e.hp -= act ? (e.kind === "slime" ? 3 : 99) : 1;
     if (e.hp <= 0) {
-      this.puff(e.x, e.y);
+      if (e.kind === "slime") this.fx.push({ s: SLIME_DEATH, x: e.x, y: e.y, t: 0, dur: 0.8, scale: e.spr.scale });
+      else if (e.spr.death) this.fx.push({ s: e.spr.death, x: e.x, y: e.y, t: 0, dur: e.spr.deathTime ?? 0.6, scale: e.spr.scale });
+      else this.puff(e.x, e.y);
       this.enemies = this.enemies.filter((o) => o !== e);
     }
   }
@@ -685,13 +709,13 @@ export class Sim {
     flash: boolean,
   ): void {
     let s = spr.idle;
-    let frame = this.t * 10 + phase;
+    let frame = this.t * (spr.fps ?? 10) + phase;
     if (o.atkT > 0) {
       s = spr.attacks[atkIdx % spr.attacks.length];
       frame = Math.min(0.999, 1 - o.atkT / spr.attackTime) * frameCount(s);
     } else if (moving) {
       s = spr.run;
-      frame = o.walkT * 10;
+      frame = o.walkT * (spr.fps ?? 10);
     }
     drawStrip(g, s, frame, o.x, o.y, { flip: o.facing < 0, scale: spr.scale, flash });
   }
@@ -720,6 +744,13 @@ export class Sim {
     if (e.life < 0.4) g.globalAlpha = e.life / 0.4;
     this.drawChar(g, e.spr, e, 0, e.state !== "fight", e.life * 3, e.flashT > 0);
     g.globalAlpha = 1;
+    if (e.kind === "slime" && e.state !== "flee") {
+      const top = e.y - e.spr.h - 5;
+      g.fillStyle = "#161c2e";
+      g.fillRect(e.x - 16, top, 32, 4);
+      g.fillStyle = "#7fe3ff";
+      g.fillRect(e.x - 15, top + 1, 30 * Math.max(0, e.hp / SLIME_HP), 2);
+    }
   }
 
   private drawLabel(g: CanvasRenderingContext2D, h: Hero, snap: (v: number) => number): void {

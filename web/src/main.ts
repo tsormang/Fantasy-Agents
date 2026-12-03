@@ -1,7 +1,8 @@
 import "./polyfills";
 import { startDemo } from "./demo";
 import { api, el } from "./dom";
-import { alternateModePath, lite, modePath, path } from "./mode";
+import { restoreLocalEnemySettings } from "./settings-file";
+import { alternateModePath, mode, modePath, modeSwitchLabel, modeSwitchTitle, path } from "./mode";
 import { type Member, adminPage, connectModal, joinPage, landingPage } from "./pages";
 import { Store, connect } from "./store";
 
@@ -11,17 +12,30 @@ let graphics: typeof import("./graphics-lite");
 
 function battlefield(store: Store, actions: HTMLElement[] = []): void {
   root.replaceChildren();
-  actions.push(el("a", {
-    class: "btn quiet",
-    href: alternateModePath(),
-    textContent: lite ? "Full graphics" : "Lite graphics",
-    title: lite ? "Switch to Tiny Swords graphics" : "Original pixel graphics for older TVs",
-  }));
+  const settings = el("button", { class: "quiet", type: "button", textContent: "Settings" });
+  settings.setAttribute("aria-haspopup", "dialog");
+  settings.onclick = () => void import("./settings").then(({ settingsModal }) => settingsModal(root));
+  actions.push(settings);
+  actions.push(
+    el("a", {
+      class: "btn quiet",
+      href: alternateModePath(),
+      textContent: modeSwitchLabel(),
+      title: modeSwitchTitle(),
+    }),
+  );
   graphics.mount(root, store, actions);
 }
 
+async function loadGraphics(): Promise<typeof import("./graphics-lite")> {
+  if (mode === "lite") return import("./graphics-lite");
+  if (mode === "arena") return import("./graphics-arena");
+  return import("./graphics");
+}
+
 async function main(): Promise<void> {
-  graphics = await (lite ? import("./graphics-lite") : import("./graphics"));
+  await restoreLocalEnemySettings();
+  graphics = await loadGraphics();
   graphics.loadSkins();
   if (query.has("demo")) {
     const store = new Store();

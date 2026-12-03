@@ -10,6 +10,8 @@ export default defineConfig({
   // A lower build.target alone does not provide a non-module entry point.
   plugins: [legacy({ targets: ["chrome >= 56"], modernPolyfills: true })],
   build: {
+    // Large enemy rosters load individual strips on demand instead of embedding every sprite in JS.
+    assetsInlineLimit: 0,
     outDir: "../dist",
     emptyOutDir: true,
   },

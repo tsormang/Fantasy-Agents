@@ -16,7 +16,7 @@ Choose a PC color (Blue, Red, Yellow, Purple, or Automatic) before generating it
 | Codex | Warrior (sword and shield) | same effects, melee |
 | Cursor | Archer (bow) | same effects, arrows |
 
-Faction colour (blue, red, yellow or purple) identifies the PC. A task running longer than 10 minutes draws a black knight warlord. An agent waiting for your approval shows a "!" bubble while enemies circle. A PC that goes quiet for 10 minutes fades its heroes.
+Faction colour (blue, red, yellow or purple) identifies the PC. In full graphics, five minutes of work draws one enlarged slime mini-boss per hero and work period, with a health bar and 12 HP (normal hits deal 1; activity specials deal 3). Defeating it does not immediately spawn another. A task running longer than 10 minutes still draws a black knight warlord. An agent waiting for your approval shows a "!" bubble while enemies circle. A PC that goes quiet for 10 minutes fades its heroes.
 
 ## How it works
 
@@ -64,6 +64,31 @@ npm run art -- "path/to/Tiny Swords (Free Pack)"
 
 This copies 101 PNGs into `web/src/assets/ts` (git-ignored). You can also unzip the pack into a `Tiny Swords` folder at the repository root (also git-ignored) and run `npm run art` with no path. Run it again whenever you update the pack, then rebuild.
 
+For slime mini-bosses, also download the free 2.2 pack from [Mystic Woods by Game Endeavor](https://game-endeavor.itch.io/mystic-woods) and copy its `sprites/characters/slime.png` to `Mystic Woods/Enemies/slime.png` before running `npm run art`. The importer copies it into the ignored runtime art folder. The free edition permits **non-commercial projects only**; obtain the creator's paid license before commercial use. The skeletons in the free download are premium previews and are not imported. Mystic Woods sources and downloaded files remain git-ignored, like Tiny Swords. Lite graphics retains its original code-drawn enemies.
+
+### Random enemy variety (full graphics)
+
+Normal encounters draw from the original raider/lancer pair and **104 additional enemy variants**: 66 monsters and 20 downscaled boss variants from Ninja Adventure, the bat and slime from Tiny Questers, six N3XUS monsters, and ten Frakassets monsters. Source packs are selected with equal probability, then a creature within that pack, so the largest collection does not dominate. Imported creatures have normal enemy health; they do not replace the five-minute Mystic Woods mini-boss or ten-minute warlord.
+
+The four original ZIPs, extracted sources, licenses, download checksums and a visual `Enemy roster.png` are saved under the git-ignored `Enemy Packs/` folder. Runtime sheets are also git-ignored. `web/src/game/enemy-catalog.ts` contains only generated animation metadata. These downloads are required to reproduce the full enemy roster:
+
+| Pack | Extracted root under `Enemy Packs/` | License |
+| --- | --- | --- |
+| [Ninja Adventure](https://pixel-boy.itch.io/ninja-adventure-asset-pack) | `Ninja Adventure/Source/Ninja Adventure - Asset Pack` | CC0 |
+| [Tiny Questers free starter](https://bobddadoo.itch.io/free-starter-pack) | `Tiny Questers/Source/tiny-questers-free-starter-pack` | Free personal/commercial; standalone redistribution prohibited |
+| [N3XUS Starter Free v1.1](https://samura133.itch.io/n3xus-starter-free) | `N3XUS/Source/N3XUS-Starter-FREE-v1.1` | Free personal/commercial; attribution required; standalone redistribution prohibited |
+| [Frakassets free monster pack](https://frakassets.itch.io/free-monster-pack) | `Frakassets/Source/free_monster_pack_frakassets` | CC BY 4.0; attribution required |
+
+Install Python 3 with Pillow (`python -m pip install Pillow`). `npm run art` reimports all four packs when `Enemy Packs/` exists; `python scripts/import-enemies.py` reimports just the enemy sheets. The importer aligns transparent animation frames, selects right-facing clips, composites Frakassets shine layers and assembles Ninja Adventure's two articulated dragons from their parts. Ninja Adventure's small monsters have movement-only sheets; that loop is reused for attack motion. Creatures without death art use the existing puff effect. **Settings → Credits** on both full and lite battlefields includes artist attribution and license links without leaving the live scene. It is also available in demo and spectator mode, with a standalone page at `/art-credits.html`.
+
+### Enemy settings
+
+Open **Settings → Enemies** to select individual creatures, entire source packs or the timed slime/knight encounters. Search finds enemies across collapsed groups; Enable all and Disable all apply to the whole roster. **Save changes** applies the selection immediately to this browser's full-graphics battlefield and remembers it across reloads. Disabled creatures leave the field. Selecting no normal enemies produces no normal spawns; timed bosses can still be enabled separately. Lite graphics retains its original code-drawn enemy set.
+
+To keep a local copy, choose **Choose local folder** once and select `C:\Users\you\.fantasy-agents` (or your own home folder's `.fantasy-agents` directory). The browser must grant read/write access to that folder. Settings saves a separate `settings.json` and remembers the directory handle when the browser supports it. Subsequent saves update this file, and subsequent visits load it when permission is still granted. Browser-only choices remain available if folder access expires. File changes are read on page reload or when Settings opens, rather than watched continuously.
+
+The file contains an `enemies` object with `version: 1` and a `disabled` array of enemy IDs; an empty array enables every enemy. Other top-level fields in settings.json are preserved. The connector's `config.json`, device token and allowed project folders are never read or modified by this feature. Enemy choices stay local and do not change other viewers' battlefields. Browsers without folder access can **Export settings.json**, save it in `.fantasy-agents`, and import it later with **Load settings.json**. Corrupt files are rejected without overwriting them.
+
 ## Develop
 
 ```bash
@@ -75,6 +100,7 @@ npm run typecheck
 ```
 
 `http://localhost:8787/?demo` shows scripted fake agents; add `&night=1` to force night lighting.
+`http://localhost:8787/arena?demo` shows the Three.js dungeon arena.
 Local owner sign-in uses `ADMIN_TOKEN` from `.dev.vars` (git-ignored).
 
 ### Lightweight graphics
@@ -90,6 +116,26 @@ For a TV spectator link, insert `/lite` before `/watch/...`:
 `/lite/watch/YOUR_TOKEN` on your own deployment.
 Demo: `/lite?demo`; forced night: `/lite?demo&night=1`.
 Lite reduces graphics work; the browser compatibility target below still applies.
+
+### Arena graphics (Three.js)
+
+Open **`/arena`** for a low-poly isometric dungeon arena built with Three.js.
+Heroes enter through a north gate to fight; enemies pour in from side and south
+gates. The mode shares the same sign-in, live agents, demo and spectator links
+as full and lite. Mode links cycle Full → Lite → Arena → Full.
+
+- Demo: `/arena?demo`
+- Spectator: `/arena/watch/YOUR_TOKEN`
+
+Optional CC0 models can be imported with `npm run art:arena` after placing them
+under `Kenney Arena/` at the repo root:
+
+- [Mini Arena](https://kenney.nl/assets/mini-arena) / [Modular Dungeon Kit](https://kenney.nl/assets/modular-dungeon-kit) — arena scenery
+- [KayKit Adventurers](https://kaylousberg.itch.io/kaykit-adventurers) — Mage/Knight/Rogue heroes (animated)
+- [Blocky Characters](https://kenney.nl/assets/blocky-characters) — fallback enemy skins
+
+Without those files the arena still runs using procedural meshes.
+Arena targets modern browsers (not the Samsung TV legacy bundle).
 
 ### Samsung TV browsers
 

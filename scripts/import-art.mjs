@@ -6,6 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -126,4 +127,18 @@ if (missing.length) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 for (const [name, rel] of Object.entries(files)) copyFileSync(join(src, rel), join(out, `${name}.png`));
+const slime = join(root, "Mystic Woods", "Enemies", "slime.png");
+if (existsSync(slime)) {
+  copyFileSync(slime, join(out, "mystic_slime.png"));
+  console.log("Copied Mystic Woods slime (free edition: non-commercial use only).");
+} else {
+  console.warn("Slime mini-boss art is missing: place the free Mystic Woods slime at Mystic Woods/Enemies/slime.png, then rerun npm run art.");
+}
 console.log(`Copied ${Object.keys(files).length} images to ${out}`);
+if (existsSync(join(root, "Enemy Packs"))) {
+  const result = spawnSync("python", [join(root, "scripts", "import-enemies.py")], { stdio: "inherit" });
+  if (result.error || result.status !== 0) {
+    console.error("Enemy import failed. Install Python with Pillow: python -m pip install Pillow");
+    process.exit(1);
+  }
+}

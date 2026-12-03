@@ -382,6 +382,20 @@ a {
   max-width: 560px;
   margin: 0 auto 16px;
 }
+.credits-list li { margin-bottom: 1rem; }
+.credits-list li p { margin: 0.25rem 0 0; }
+.modal.settings-modal > .settings-box { width: 800px; }
+.settings-modal .row { flex-wrap: wrap; }
+.settings-modal input[type="search"] { flex: 1 1 220px; width: auto; }
+.enemy-group { margin: 12px 0; border-top: 1px solid currentColor; padding-top: 8px; }
+.enemy-group summary { cursor: pointer; font-weight: bold; }
+.enemy-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.enemy-choice { display: flex; align-items: center; gap: 8px; padding: 6px; cursor: pointer; }
+.enemy-choice[hidden] { display: none; }
+.enemy-choice input { flex: 0 0 auto; width: 18px; height: 18px; }
+.enemy-group-all { font-size: 0.9em; }
+.settings-save { margin: 18px 0; border-top: 1px solid currentColor; padding-top: 14px; }
+
 .modal {
   position: absolute;
   top: 0;
@@ -720,3 +734,13 @@ ul.list li span {
 
 /* The lite renderer draws at world resolution and lets CSS enlarge the pixels. */
 .lite canvas.field { image-rendering: pixelated; }
+
+/* Arena (Three.js) uses WebGL; keep HUD readable over the dungeon. */
+html.arena,
+html.arena body {
+  background: #1a1520;
+}
+html.arena canvas.field.arena-field {
+  image-rendering: auto;
+  background: #1a1520;
+}

@@ -31,13 +31,17 @@ export interface Strip {
   fw: number;
   ax: number;
   ay: number;
+  /** Optional row and frame count for multi-row sheets with partially filled rows. */
+  row?: number;
+  frames?: number;
+  fh?: number;
 }
 
 export const strip = (name: string, fw: number, ax = fw / 2, ay = fw / 2): Strip => ({ name, fw, ax, ay });
 
 export function frameCount(s: Strip): number {
   const i = img(s.name);
-  return loaded(i) ? Math.max(1, Math.round(i.naturalWidth / s.fw)) : 1;
+  return s.frames ?? (loaded(i) ? Math.max(1, Math.round(i.naturalWidth / s.fw)) : 1);
 }
 
 /** A solid white copy of a whole sheet, used for hit flashes. */
@@ -69,19 +73,20 @@ export interface DrawOpts {
 export function drawStrip(g: CanvasRenderingContext2D, s: Strip, frame: number, x: number, y: number, o: DrawOpts = {}): void {
   const i = img(s.name);
   if (!loaded(i)) return;
-  const n = Math.max(1, Math.round(i.naturalWidth / s.fw));
+  const n = frameCount(s);
   const f = ((Math.floor(frame) % n) + n) % n;
   const k = (o.scale ?? 1) / U;
-  const fh = i.naturalHeight;
+  const fh = s.fh ?? i.naturalHeight;
+  const sy = (s.row ?? 0) * fh;
   const src = o.flash ? white(s.name, i) : i;
   if (o.flip || o.rot) {
     g.save();
     g.translate(x, y);
     if (o.rot) g.rotate(o.rot);
     if (o.flip) g.scale(-1, 1);
-    g.drawImage(src, f * s.fw, 0, s.fw, fh, -s.ax * k, -s.ay * k, s.fw * k, fh * k);
+    g.drawImage(src, f * s.fw, sy, s.fw, fh, -s.ax * k, -s.ay * k, s.fw * k, fh * k);
     g.restore();
   } else {
-    g.drawImage(src, f * s.fw, 0, s.fw, fh, x - s.ax * k, y - s.ay * k, s.fw * k, fh * k);
+    g.drawImage(src, f * s.fw, sy, s.fw, fh, x - s.ax * k, y - s.ay * k, s.fw * k, fh * k);
   }
 }

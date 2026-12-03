@@ -2,6 +2,8 @@
 import type { AgentKind } from "../../../shared/protocol";
 import { type Strip, strip } from "./art";
 import { type Palette, type Sprite, bake } from "./pix";
+import { ENEMY_CATALOG } from "./enemy-catalog";
+import { isEnemyEnabled } from "../enemy-preferences";
 
 /** Faction colours: one per PC, so machines can be told apart at a glance. Black is the enemy. */
 export const PC_COLORS = ["blue", "red", "yellow", "purple"] as const;
@@ -22,6 +24,9 @@ export interface CharSprites {
   /** height of the figure in world units, for labels */
   h: number;
   scale: number;
+  fps?: number;
+  death?: Strip;
+  deathTime?: number;
 }
 
 // Unit sheets use 192px frames with the feet at (96, 136); the lancer uses 320px frames.
@@ -55,9 +60,23 @@ export function heroSprites(kind: AgentKind, pcColor: number): CharSprites {
 }
 
 /** The black faction: axe raiders, lancers, and an oversized knight as the warlord. */
-export type EnemyKind = "raider" | "lancer" | "boss";
+export type EnemyKind = "raider" | "lancer" | "slime" | "boss" | `mob_${string}`;
+
+// Mystic Woods: right-facing rows, 32px cells. Scale to a large mini-boss in the Tiny Swords world.
+const slimeRow = (row: number, frames: number): Strip => ({ ...strip("mystic_slime", 32, 16, 24), fh: 32, row, frames });
+export const SLIME_DEATH = slimeRow(12, 5);
+export const SLIME_HP = 12;
 
 const ENEMIES: Record<EnemyKind, CharSprites> = {
+  slime: {
+    idle: slimeRow(1, 4),
+    run: slimeRow(4, 6),
+    attacks: [slimeRow(7, 7)],
+    attackTime: 0.7,
+    release: 0.6,
+    h: 24,
+    scale: 8,
+  },
   raider: {
     idle: unit("black_pawn_idle"),
     run: unit("black_pawn_run"),
@@ -86,6 +105,29 @@ const ENEMIES: Record<EnemyKind, CharSprites> = {
     scale: 1.6,
   },
 };
+
+// Imported enemies are normalized to 96px cells, with their feet at (48, 80).
+for (const e of ENEMY_CATALOG) {
+  const s = (action: string): Strip => ({ ...strip(e.clips[action].name, 96, 48, 80), frames: e.clips[action].frames });
+  ENEMIES[e.id] = {
+    idle: s("idle"), run: s("run"), attacks: [s("attack")],
+    attackTime: e.clips.attack.seconds, release: 0.5, h: 21, scale: 2, fps: e.fps,
+    death: e.clips.death ? s("death") : undefined,
+    deathTime: e.clips.death?.seconds,
+  };
+}
+
+/** Choose a source first, then a creature, so the largest pack does not dominate. */
+export const NORMAL_ENEMY_GROUPS: EnemyKind[][] = [
+  ["raider", "lancer"],
+  ...[...new Set(ENEMY_CATALOG.map((e) => e.pack))].map((pack) => ENEMY_CATALOG.filter((e) => e.pack === pack).map((e) => e.id)),
+];
+export function randomNormalEnemy(random: () => number = Math.random): EnemyKind | null {
+  const groups = NORMAL_ENEMY_GROUPS.map((group) => group.filter(isEnemyEnabled)).filter((group) => group.length);
+  if (!groups.length) return null;
+  const group = groups[Math.min(groups.length - 1, Math.floor(random() * groups.length))];
+  return group[Math.min(group.length - 1, Math.floor(random() * group.length))];
+}
 
 export const enemySprites = (kind: EnemyKind): CharSprites => ENEMIES[kind];
 
