@@ -145,8 +145,9 @@ Arena targets modern browsers (not the Samsung TV legacy bundle).
 
 Open **`/world`** for a hex map in the spirit of the old Civilization games. It
 starts with a capital. A session that begins working sends a unit to a new hex;
-when its task finishes, the hex stays settled for good. Everything is drawn in
-code on a 2D canvas, so it needs no downloaded art.
+when its task finishes, the hex stays settled for good. Everything is pixel art drawn
+in code on a 2D canvas, so it needs no downloaded art. Zooming redraws the map at one of
+four detail levels, from small icons to single shingles and buttons, instead of enlarging it.
 
 | Agent | Role | Land | Buildings (from 1, 25 and 100 tool calls) |
 | --- | --- | --- | --- |
@@ -167,10 +168,11 @@ code on a 2D canvas, so it needs no downloaded art.
   and hair vary per session. Click the capital for the color key.
   Models need the current connector: run `node "$HOME/.fantasy-agents/fa.mjs" update`
   on each PC after deploying. Until then, workers wear the plain outfit of their trade.
-- Roads join every hex to the capital. Smoke, windmills, flags and window light move, but
+- Smoke, windmills, flags and window light move, but
   only when zoomed in enough to see them and with at most 250 hexes on screen. **Settings →
   World map effects** turns them off for one browser, for example on a TV; they start off
-  when the system asks for reduced motion.
+  when the system asks for reduced motion. The map is only redrawn when something on it
+  changes, so with effects off it costs next to nothing while nobody walks or works.
 - Drag to pan, scroll or pinch to zoom, click a hex for its details. With the map
   focused, arrow keys, `+`, `-` and `0` (whole map) work too.
 - **Saved maps** opens read-only copies. One is kept automatically when a new month

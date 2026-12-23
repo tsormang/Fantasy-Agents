@@ -4,7 +4,7 @@ import type { AgentKind, WorldSave, WorldTile } from "../../../shared/protocol";
 import { LEVELS, levelOf } from "../../../shared/world";
 import { api, el } from "../dom";
 import type { Store } from "../store";
-import { BUILDING, LAND, ROLE } from "./draw";
+import { BUILDING, LAND, ROLE } from "./hex";
 import { CAPITAL_KEY, type Game } from "./game";
 import { AGENT_COLOR, OUTFITS } from "./looks";
 

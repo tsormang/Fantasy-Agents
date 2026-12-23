@@ -740,6 +740,9 @@ html.world,
 html.world body {
   background: #1f4c55;
 }
+.world .hero canvas {
+  image-rendering: pixelated;
+}
 canvas.world-field {
   touch-action: none;
   outline: none;

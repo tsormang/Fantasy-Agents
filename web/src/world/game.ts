@@ -1,13 +1,18 @@
-// Canvas, input, camera and render loop of the /world map. Land is painted once into an offscreen layer and
-// reused until the camera or the map changes; only the units are redrawn every frame.
+// Canvas, input, camera and render loop of the /world map. The scene is drawn small, one canvas pixel per art
+// pixel, and then enlarged. Land is painted once into its own layer and reused until the camera or the map changes.
+// A frame that would look the same as the last one is not drawn at all, and on a still map the loop itself rests.
 import type { AgentState, WorldTile } from "../../../shared/protocol";
 import { HEX_DIRS, hashText, hexKey } from "../../../shared/world";
+import { textSprite } from "../game/pix";
 import { observeSize } from "../resize";
 import type { Store } from "../store";
-import { type Bounds, Camera, hexAt, hexCenter } from "./camera";
-import { CORNERS, DEPTH, SIZE, type Stage, type Theme, TILT, bedOf, drawGround, drawMotion, drawObjects, drawPennant, drawSleep, drawUnit, hexPath, roadPath, stageOf, variantOf } from "./draw";
+import { type Bounds, Camera, MAX_ZOOM, MIN_ZOOM, crisp, detailOf, hexAt, hexCenter } from "./camera";
 import { effectsOn } from "./effects";
+import { SEA_FRAMES, SEA_TILE, border, foam, ground, mist, outline, sea, shallows } from "./ground";
+import { BOX, type Stage, type Theme, stageOf, variantOf } from "./hex";
 import { AGENT_COLOR, type Look, accentOf, lookOf } from "./looks";
+import { type Blit, bedOf, fixtures, motion, objects, sleep } from "./scenery";
+import { alert, chip, ring, shadow, unit } from "./units";
 
 interface Unit {
   agent: AgentState;
@@ -48,10 +53,9 @@ interface Point {
 
 export const CAPITAL_KEY = hexKey(0, 0);
 
-/** Sprite area around a hex centre, in world units; tall enough for the castle flag. */
-const BOX = { left: 46, right: 46, top: 76, bottom: 44 };
-const SPRITE_SCALES = [0.35, 0.75, 1.5, 2.5, 4];
 const FRAME_MS = 1000 / 30;
+/** How often a map at rest is looked at, for changes that do not wake it. */
+const REST_MS = 500;
 const CLICK_SLOP = 5;
 /** Where a unit stands on its hex: in front of the building, to the left. */
 const POST = { x: -17, y: 14 };
@@ -69,6 +73,23 @@ const MOTION_MAX = 250;
 const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
 const inside = (u: Unit): boolean => u.toBed && u.x === u.goalX && u.y === u.goalY;
 
+/** What the pixel font can write. */
+const PIXEL_TEXT = /^[\w .:!/?+-]*$/;
+
+/** Make room for w x h, with some to spare so zooming does not reallocate on every step. */
+function grow(c: HTMLCanvasElement, w: number, h: number): void {
+  if (c.width >= w && c.height >= h && c.width * c.height < w * h * 3) return;
+  c.width = w + 64;
+  c.height = h + 64;
+}
+
+/** With effects off, everything that only drifts or bobs is shown as it looks at this second. */
+const STILL = 1.07;
+
+/** What goes on screen, flattened so two frames are quick to compare: drawings as canvas, x, y, alpha. */
+type Plan = (HTMLCanvasElement | string | number | boolean)[];
+const same = (a: Plan, b: Plan): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
 export class Game {
   readonly el: HTMLCanvasElement;
   onSelect: (id: string | null) => void = () => {};
@@ -78,8 +99,19 @@ export class Game {
   onView: (saved: boolean) => void = () => {};
 
   private g: CanvasRenderingContext2D;
+  /** what is on screen in art pixels, and the land part of it, which has no sea */
+  private small = document.createElement("canvas");
   private base = document.createElement("canvas");
+  /** `small` enlarged by a whole factor, on its way to a fractional one */
+  private large = document.createElement("canvas");
+  /** Art pixels on screen: `d` per world unit, `px` device pixels each; x,y is the first one, dx,dy hangs over the edge. */
+  private grid = { d: 1, px: 1, x: 0, y: 0, w: 1, h: 1, dx: 0, dy: 0 };
   private camera = new Camera();
+  private seas: (CanvasPattern | undefined)[] = [];
+  /** the frame on screen: its drawings, and its names as text, x, y, selected */
+  private shownPlan: Plan = [];
+  private shownNames: Plan = [];
+  private shownWaves = -1;
   private dpr = 1;
   private units = new Map<string, Unit>();
   /** agent id -> its hex on the live map */
@@ -90,13 +122,9 @@ export class Game {
   /** the lands on screen whose details move; empty when effects are off */
   private moving: Land[] = [];
   private effects = effectsOn();
-  /** half roads: from the middle of the hex at x,y to its edge `dir` */
-  private roads: { x: number; y: number; dir: number }[] = [];
   private fog: Point[] = [];
-  private borders = new Map<string, [number, number, number, number][]>();
-  private bounds: Bounds = { left: -SIZE, right: SIZE, top: -SIZE, bottom: SIZE };
-  private sprites = new Map<string, HTMLCanvasElement>();
-  private spriteScale = 0;
+  private borders: { x: number; y: number; dir: number; color: string }[] = [];
+  private bounds: Bounds = { left: -BOX.left, right: BOX.right, top: -BOX.top, bottom: BOX.bottom };
   private version = -1;
   private dirty = true;
   /** false until the first map arrived: units already at work then start on their hex, not at the gate */
@@ -109,6 +137,9 @@ export class Game {
   private hover: Point | null = null;
   private last = 0;
   private t = 0;
+  /** nothing moves and the last frame was not worth drawing, so the loop may rest */
+  private still = false;
+  private rest = 0;
 
   constructor(
     private root: HTMLElement,
@@ -165,6 +196,7 @@ export class Game {
 
   inspect(key: string | null): void {
     this.selectedHex = key;
+    this.wake();
     this.onInspect(key);
   }
 
@@ -184,12 +216,16 @@ export class Game {
   }
 
   zoom(factor: number): void {
-    this.camera.zoomAt(this.camera.width / 2, this.camera.height / 2, factor);
+    const { camera } = this;
+    const wanted = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, camera.zoom * factor));
+    camera.zoomAt(camera.width / 2, camera.height / 2, crisp(wanted, camera.dpr) / camera.zoom);
     this.dirty = true;
+    this.wake();
   }
 
   fitAll(): void {
     this.camera.auto = true;
+    this.wake();
   }
 
   // ------------------------------------------------------------------ state
@@ -197,6 +233,7 @@ export class Game {
   private sync(): void {
     const { store } = this;
     if (!store.ready || !store.mapReady) return;
+    this.wake();
     if (this.version !== store.tilesVersion) {
       this.version = store.tilesVersion;
       this.homes = new Map([...store.tiles.values()].map((t) => [t.agentId, t]));
@@ -272,32 +309,13 @@ export class Game {
     return { x: -21 + (h % 7) * 7, y: 14 + ((h >>> 4) % 2) * 4 };
   }
 
-  /** One road from every hex to the capital, by the shortest way over claimed land. */
-  private layRoads(tiles: Map<string, WorldTile>): { x: number; y: number; dir: number }[] {
-    const roads: { x: number; y: number; dir: number }[] = [];
-    const seen = new Set([CAPITAL_KEY]);
-    const queue = [{ q: 0, r: 0 }];
-    for (const from of queue) {
-      HEX_DIRS.forEach(([dq, dr], dir) => {
-        const to = { q: from.q + dq, r: from.r + dr };
-        const key = hexKey(to.q, to.r);
-        if (seen.has(key) || !tiles.has(key)) return;
-        seen.add(key);
-        queue.push(to);
-        roads.push({ ...hexCenter(from.q, from.r), dir }, { ...hexCenter(to.q, to.r), dir: (dir + 3) % 6 });
-      });
-    }
-    return roads;
-  }
-
   /** Turn tiles into everything the land layer needs. */
   private rebuild(): void {
     const tiles = this.shown;
     this.dirty = true;
     this.lands = [{ x: 0, y: 0, key: CAPITAL_KEY, theme: "capital", stage: NO_STAGE, variant: 0, accent: null, inhabited: false, sleeper: null }];
-    this.roads = this.layRoads(tiles);
     this.fog = [];
-    this.borders = new Map();
+    this.borders = [];
     const fogKeys = new Set<string>();
     const b = { left: 0, right: 0, top: 0, bottom: 0 };
     const visit = (q: number, r: number, tile: WorldTile | null): void => {
@@ -315,11 +333,7 @@ export class Game {
           this.fog.push(hexCenter(q + dq, r + dr));
         }
         if (!color || (other && other.agent === tile.agent)) return;
-        const [x1, y1] = CORNERS[i];
-        const [x2, y2] = CORNERS[(i + 1) % 6];
-        const list = this.borders.get(color) ?? [];
-        list.push([c.x + x1 * 0.93, c.y + y1 * 0.93, c.x + x2 * 0.93, c.y + y2 * 0.93]);
-        this.borders.set(color, list);
+        this.borders.push({ ...c, dir: i, color });
       });
     };
     visit(0, 0, null);
@@ -334,7 +348,7 @@ export class Game {
     }
     this.lands.sort((p, q) => p.y - q.y || p.x - q.x);
     // room for the ring of unexplored hexes, and for the bars at the top and bottom of the screen
-    this.bounds = { left: b.left - SIZE * 2.8, right: b.right + SIZE * 2.8, top: b.top - SIZE * 2.9, bottom: b.bottom + SIZE * 2.4 };
+    this.bounds = { left: b.left - 112, right: b.right + 112, top: b.top - 116, bottom: b.bottom + 96 };
   }
 
   // ------------------------------------------------------------------ input
@@ -344,6 +358,8 @@ export class Game {
       const r = this.el.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointerleave", "mousedown", "mousemove", "mouseup", "mouseleave", "wheel", "keydown"])
+      this.el.addEventListener(type, () => this.wake(), { passive: true });
     if ("PointerEvent" in window) {
       this.el.addEventListener("pointerdown", (e) => {
         this.down(e.pointerId, at(e));
@@ -437,19 +453,41 @@ export class Game {
     const w = Math.max(160, this.root.clientWidth);
     const h = Math.max(160, this.root.clientHeight);
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    for (const c of [this.el, this.base]) {
-      c.width = Math.round(w * this.dpr);
-      c.height = Math.round(h * this.dpr);
-    }
+    this.el.width = Math.round(w * this.dpr);
+    this.el.height = Math.round(h * this.dpr);
     this.el.style.width = `${w}px`;
     this.el.style.height = `${h}px`;
     this.camera.width = w;
     this.camera.height = h;
+    this.camera.dpr = this.dpr;
     this.dirty = true;
+    this.wake();
   }
 
   private frame(ts: number): void {
-    requestAnimationFrame((n) => this.frame(n));
+    try {
+      this.step(ts);
+    } finally {
+      const next = (): number => requestAnimationFrame((n) => this.frame(n));
+      if (!this.still) next();
+      else
+        this.rest = window.setTimeout(() => {
+          this.rest = 0;
+          next();
+        }, REST_MS);
+    }
+  }
+
+  /** Something may have changed: go back to full speed. */
+  private wake(): void {
+    this.still = false;
+    if (!this.rest) return;
+    clearTimeout(this.rest);
+    this.rest = 0;
+    requestAnimationFrame((ts) => this.frame(ts));
+  }
+
+  private step(ts: number): void {
     if (document.hidden) {
       this.last = ts;
       return;
@@ -468,8 +506,10 @@ export class Game {
       this.effects = effectsOn();
       this.dirty = true;
     }
-    if (this.dirty) this.paintLand();
-    this.draw();
+    const repainted = this.dirty;
+    if (repainted) this.paintLand();
+    const drawn = this.draw(repainted);
+    this.still = !drawn && !this.effects && ![...this.units.values()].some((u) => u.agent.status === "working" || u.x !== u.goalX || u.y !== u.goalY);
   }
 
   private walk(u: Unit, dt: number): void {
@@ -487,41 +527,34 @@ export class Game {
     u.y += ((u.goalY - u.y) / left) * step;
   }
 
-  private worldTransform(g: CanvasRenderingContext2D): void {
-    const { x, y, zoom, width, height } = this.camera;
-    const k = this.dpr * zoom;
-    g.setTransform(k, 0, 0, k, (width / 2 - x * zoom) * this.dpr, (height / 2 - y * zoom) * this.dpr);
+  /** Lay the grid of art pixels over the screen. It is fixed to the world, so nothing shimmers while panning. */
+  private align(): void {
+    const { camera, dpr, el } = this;
+    const d = detailOf(camera.zoom);
+    const px = (camera.zoom * dpr) / d;
+    const corner = camera.toWorld(0, 0);
+    const [x, y] = [Math.floor(corner.x * d), Math.floor(corner.y * d)];
+    this.grid = { d, px, x, y, w: Math.ceil(el.width / px) + 1, h: Math.ceil(el.height / px) + 1, dx: Math.round((corner.x * d - x) * px), dy: Math.round((corner.y * d - y) * px) };
+    for (const c of [this.small, this.base]) grow(c, this.grid.w, this.grid.h);
   }
 
-  private stamp(g: CanvasRenderingContext2D, key: string, x: number, y: number, draw: (g: CanvasRenderingContext2D) => void): void {
-    const s = this.spriteScale;
-    let c = this.sprites.get(key);
-    if (!c) {
-      c = document.createElement("canvas");
-      c.width = Math.ceil((BOX.left + BOX.right) * s);
-      c.height = Math.ceil((BOX.top + BOX.bottom) * s);
-      const sg = c.getContext("2d")!;
-      sg.setTransform(s, 0, 0, s, BOX.left * s, BOX.top * s);
-      draw(sg);
-      this.sprites.set(key, c);
-    }
-    g.drawImage(c, x - BOX.left, y - BOX.top, c.width / s, c.height / s);
+  /** Places drawings on `c`, each on a whole art pixel. */
+  private pen(c: HTMLCanvasElement): Blit {
+    const g = c.getContext("2d")!;
+    const { d, x, y } = this.grid;
+    return (s, u, v, alpha = 1) => {
+      g.globalAlpha = alpha;
+      g.drawImage(s.c, Math.round(u * d) + s.x - x, Math.round(v * d) + s.y - y);
+      g.globalAlpha = 1;
+    };
   }
 
   private paintLand(): void {
     this.dirty = false;
-    const g = this.base.getContext("2d")!;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = "#1f4c55";
-    g.fillRect(0, 0, this.base.width, this.base.height);
-    this.worldTransform(g);
-
-    const wanted = this.camera.zoom * this.dpr;
-    const scale = SPRITE_SCALES.find((s) => s >= wanted) ?? SPRITE_SCALES[SPRITE_SCALES.length - 1];
-    if (scale !== this.spriteScale) {
-      this.spriteScale = scale;
-      this.sprites.clear();
-    }
+    this.align();
+    const { d, w, h } = this.grid;
+    this.base.getContext("2d")!.clearRect(0, 0, w, h);
+    const blit = this.pen(this.base);
 
     const min = this.camera.toWorld(0, 0);
     const max = this.camera.toWorld(this.camera.width, this.camera.height);
@@ -531,178 +564,177 @@ export class Game {
     const moving = this.effects && this.camera.zoom >= MOTION_ZOOM && lands.length <= MOTION_MAX;
     this.moving = moving ? lands : [];
 
-    // unexplored land around the realm
-    for (const f of this.fog) {
-      if (!visible(f)) continue;
-      hexPath(g, f.x, f.y, 0.94);
-      g.fillStyle = "rgba(190,220,215,0.09)";
-      g.fill();
-      g.strokeStyle = "rgba(200,230,225,0.2)";
-      g.lineWidth = 1;
-      g.stroke();
-    }
-    // surf: one path, so overlapping hexes do not add up
-    g.beginPath();
+    for (const f of this.fog) if (visible(f)) blit(mist(d, Math.abs(Math.round(f.x + f.y)) % 3), f.x, f.y);
+    for (const l of lands) blit(shallows(d), l.x, l.y);
+    for (const l of lands) blit(foam(d), l.x, l.y);
+    for (const l of lands) blit(ground(d, l.theme, l.variant), l.x, l.y);
+    const borders = this.borders.filter(visible);
+    for (const under of [true, false]) for (const b of borders) blit(border(d, b.color, b.dir, under), b.x, b.y);
     for (const l of lands) {
-      CORNERS.forEach(([cx, cy], i) => (i ? g.lineTo(l.x + cx * 1.13, l.y + DEPTH + cy * 1.13) : g.moveTo(l.x + cx * 1.13, l.y + DEPTH + cy * 1.13)));
-      g.closePath();
-    }
-    g.fillStyle = "rgba(168,218,212,0.3)";
-    g.fill();
-
-    for (const l of lands) this.stamp(g, `g:${l.theme}:${l.variant}`, l.x, l.y, (sg) => drawGround(sg, l.theme, l.variant));
-
-    g.lineCap = "round";
-    for (const [width, alpha] of [[4.6, 0.45], [2.6, 1]]) {
-      g.lineWidth = width;
-      g.globalAlpha = alpha;
-      this.borders.forEach((edges, color) => {
-        g.strokeStyle = alpha < 1 ? "#14181c" : color;
-        g.beginPath();
-        for (const [x1, y1, x2, y2] of edges) {
-          g.moveTo(x1, y1);
-          g.lineTo(x2, y2);
-        }
-        g.stroke();
-      });
-    }
-    g.globalAlpha = 1;
-
-    // after the borders, so a road opens a gate in them
-    g.beginPath();
-    for (const r of this.roads) if (visible(r)) roadPath(g, r.x, r.y, r.dir);
-    for (const [width, color] of [[5.4, "rgba(70,48,28,0.4)"], [3.6, "#d2b987"]] as const) {
-      g.lineWidth = width;
-      g.strokeStyle = color;
-      g.stroke();
-    }
-
-    for (const l of lands) {
-      const { site, level, busy } = l.stage;
-      this.stamp(g, `o:${l.theme}:${l.variant}:${site}:${level}:${busy}:${moving}`, l.x, l.y, (sg) => drawObjects(sg, l.theme, l.stage, l.variant, moving));
-      if (!l.accent || !level) continue;
-      g.translate(l.x, l.y);
-      drawPennant(g, l.accent, moving);
-      g.translate(-l.x, -l.y);
+      blit(objects(d, l.theme, l.stage, l.variant), l.x, l.y);
+      fixtures(d, l.theme, l.stage.level, l.accent, moving, blit, l.x, l.y);
     }
   }
 
-  private drawMoving(): void {
-    const { g } = this;
-    for (const l of this.moving) {
-      g.translate(l.x, l.y);
-      // each place keeps its own time, so flags and smoke are not in lockstep
-      drawMotion(g, l.theme, l.stage.level, l.inhabited, l.accent, this.t + Math.abs(l.x * 0.37 + l.y * 0.71));
-      g.translate(-l.x, -l.y);
-    }
+  /** The time that drives things which only drift or bob. */
+  private drift(phase = 0): number {
+    return this.effects ? this.t + phase : STILL;
   }
 
-  private outline(key: string, color: string): void {
-    const [q, r] = key.split(",").map(Number);
-    const c = hexCenter(q, r);
-    hexPath(this.g, c.x, c.y, 0.99);
-    this.g.strokeStyle = color;
-    this.g.lineWidth = 2.2;
-    this.g.stroke();
-  }
+  /**
+   * Draws the frame unless it would look like the last one; returns whether it did.
+   * `force`: the land or the camera changed, so it differs even if all that moves is where it was.
+   */
+  private draw(force: boolean): boolean {
+    const { d, x, y } = this.grid;
+    const plan: Plan = [];
+    const blit: Blit = (s, u, v, alpha = 1) => void plan.push(s.c, Math.round(u * d) + s.x - x, Math.round(v * d) + s.y - y, Math.round(alpha * 16) / 16);
 
-  private draw(): void {
-    const { g } = this;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.drawImage(this.base, 0, 0);
-    this.worldTransform(g);
-    this.drawMoving();
+    // each place keeps its own time, so flags and smoke are not in lockstep
+    for (const l of this.moving) motion(d, l.theme, l.stage.level, l.inhabited, l.accent, this.t + Math.abs(l.x * 0.37 + l.y * 0.71), blit, l.x, l.y);
 
     if (this.hover && !this.pointers.size) {
-      const w = this.camera.toWorld(this.hover.x, this.hover.y);
-      const h = hexAt(w.x, w.y);
-      const key = hexKey(h.q, h.r);
-      if (key === CAPITAL_KEY || this.shown.has(key)) this.outline(key, "rgba(255,255,255,0.55)");
+      const at = this.camera.toWorld(this.hover.x, this.hover.y);
+      const hex = hexAt(at.x, at.y);
+      const key = hexKey(hex.q, hex.r);
+      if (key === CAPITAL_KEY || this.shown.has(key)) this.frameHex(blit, key, "#f4f6ea", 0.7);
     }
-    if (this.selectedHex) this.outline(this.selectedHex, "#ffe27a");
-    if (this.saved) return;
+    if (this.selectedHex) this.frameHex(blit, this.selectedHex, "#ffe27a", 1);
 
-    const units = [...this.units.values()].sort((a, b) => a.y - b.y);
-    this.drawSleepers();
-    for (const u of units) if (!inside(u)) this.drawWorker(u);
-    this.drawLabels(units);
+    const units = this.saved ? [] : [...this.units.values()].sort((a, b) => a.y - b.y);
+    if (!this.saved) this.drawSleepers(blit);
+    for (const u of units) if (!inside(u)) this.drawWorker(blit, u);
+    const names = this.names(units);
+    const waves = this.effects ? Math.floor(this.t * 1.6) % SEA_FRAMES : 0;
+
+    if (!force && waves === this.shownWaves && same(plan, this.shownPlan) && same(names, this.shownNames)) return false;
+    this.shownWaves = waves;
+    this.shownPlan = plan;
+    this.shownNames = names;
+    this.compose(waves, plan);
+    this.present();
+    this.drawNames(names);
+    return true;
   }
 
-  private drawSleepers(): void {
+  /** Sea, land and then everything in the plan, in art pixels. */
+  private compose(waves: number, plan: Plan): void {
+    const { x, y, w, h } = this.grid;
+    const g = this.small.getContext("2d")!;
+    // the sea pattern is fixed to the world too
+    const [sx, sy] = [x, y].map((n) => ((n % SEA_TILE) + SEA_TILE) % SEA_TILE);
+    g.setTransform(1, 0, 0, 1, -sx, -sy);
+    g.fillStyle = this.seas[waves] ??= g.createPattern(sea(waves).c, "repeat")!;
+    g.fillRect(sx, sy, w, h);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(this.base, 0, 0, w, h, 0, 0, w, h);
+    for (let i = 0; i < plan.length; i += 4) {
+      g.globalAlpha = plan[i + 3] as number;
+      g.drawImage(plan[i] as HTMLCanvasElement, plan[i + 1] as number, plan[i + 2] as number);
+    }
+    g.globalAlpha = 1;
+  }
+
+  private frameHex(blit: Blit, key: string, color: string, alpha: number): void {
+    const [q, r] = key.split(",").map(Number);
+    const c = hexCenter(q, r);
+    blit(outline(this.grid.d, color), c.x, c.y, alpha);
+  }
+
+  /** Enlarge the view onto the screen. */
+  private present(): void {
+    const { g, small, large } = this;
+    const { px, w, h, dx, dy } = this.grid;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    const near = Math.abs(px - Math.round(px)) < 0.01;
+    if (near || px < 1 || px > 5) {
+      g.imageSmoothingEnabled = px < 1 && !near;
+      g.drawImage(small, 0, 0, w, h, -dx, -dy, w * px, h * px);
+      return;
+    }
+    // A fractional factor would make some art pixels wider than others. Enlarging to the next whole factor and
+    // smoothing the small step back keeps them even and nearly as sharp.
+    const n = Math.ceil(px);
+    grow(large, w * n, h * n);
+    const lg = large.getContext("2d")!;
+    lg.imageSmoothingEnabled = false;
+    lg.drawImage(small, 0, 0, w, h, 0, 0, w * n, h * n);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(large, 0, 0, w * n, h * n, -dx, -dy, w * px, h * px);
+  }
+
+  private drawSleepers(blit: Blit): void {
     const { camera } = this;
+    const { d } = this.grid;
     if (camera.zoom < SLEEP_ZOOM) return;
-    if ([...this.units.values()].some((u) => inside(u) && !this.homes.has(u.agent.id))) drawSleep(this.g, CASTLE_SLEEP.x, CASTLE_SLEEP.y, this.t);
+    if ([...this.units.values()].some((u) => inside(u) && !this.homes.has(u.agent.id))) sleep(d, this.drift(), blit, CASTLE_SLEEP.x, CASTLE_SLEEP.y);
     const min = camera.toWorld(0, 0);
     const max = camera.toWorld(camera.width, camera.height);
     for (const { sleeper: s } of this.lands) {
       if (!s || s.x < min.x - 10 || s.x > max.x + 10 || s.y < min.y - 10 || s.y > max.y + 20) continue;
       const u = this.units.get(s.id);
-      if (!u || inside(u)) drawSleep(this.g, s.x, s.y, this.t + s.phase); // not while it is still on its way
+      if (!u || inside(u)) sleep(d, this.drift(s.phase), blit, s.x, s.y); // not while it is still on its way
     }
   }
 
-  private drawWorker(u: Unit): void {
-    const { g } = this;
+  private drawWorker(blit: Blit, u: Unit): void {
+    const { d } = this.grid;
     const { agent } = u;
-    const t = this.t + u.phase;
+    const drift = this.drift(u.phase);
     const walking = u.x !== u.goalX || u.y !== u.goalY;
     const working = agent.status === "working" && !walking;
-    if (agent.status === "stale") g.globalAlpha = 0.45;
-    if (agent.id === this.selectedUnit) {
-      g.strokeStyle = "#ffe27a";
-      g.lineWidth = 1.4;
-      g.beginPath();
-      g.ellipse(u.x, u.y, 8, 8 * TILT, 0, 0, Math.PI * 2);
-      g.stroke();
-    }
-    drawUnit(g, u.x, u.y, agent.agent, AGENT_COLOR[agent.agent], u.look, { t, walking, working, resting: agent.status === "idle", facing: u.facing });
-    if (working) {
+    const alpha = agent.status === "stale" ? 0.45 : 1;
+    blit(shadow(d), u.x, u.y, alpha);
+    if (agent.id === this.selectedUnit) blit(ring(d, "#ffe27a"), u.x, u.y);
+    blit(unit(d, agent.agent, AGENT_COLOR[agent.agent], u.look, walking ? "walk" : working ? "work" : "idle", walking || working ? this.t + u.phase : drift, u.facing), u.x, u.y, alpha);
+    if (working && d >= 0.5 && this.effects) {
       // chips and dust from the work
       for (let i = 0; i < 3; i++) {
-        const k = (t * 0.9 + i / 3) % 1;
-        g.globalAlpha = 0.7 * (1 - k);
-        g.fillStyle = "#f3e6c4";
-        g.beginPath();
-        g.arc(u.x + 11 + i * 2 + k * 4, u.y - 3 - k * 9, 1 + k, 0, Math.PI * 2);
-        g.fill();
+        const k = (drift * 0.9 + i / 3) % 1;
+        if (k < 0.8) blit(chip(d, i !== 1), u.x + 11 + i * 2 + k * 4, u.y - 2 - Math.sin(k * 3.6) * 9);
       }
     }
-    g.globalAlpha = 1;
-    if (agent.status === "waiting") {
-      const y = u.y - 31 + Math.sin(t * 4) * 1.2;
-      g.fillStyle = "#1f1a20";
-      g.beginPath();
-      g.arc(u.x, y, 6.4, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = "#ffd34d";
-      g.beginPath();
-      g.arc(u.x, y, 5.4, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = "#1f1a20";
-      g.fillRect(u.x - 0.9, y - 3.4, 1.8, 4.2);
-      g.fillRect(u.x - 0.9, y + 1.6, 1.8, 1.8);
-    } else if (agent.status === "idle" && !walking) drawSleep(g, u.x + 5, u.y - 19, t);
+    if (agent.status === "waiting") blit(alert(d), u.x, u.y - 37 + Math.round(Math.sin(drift * 4)));
+    else if (agent.status === "idle" && !walking) sleep(d, drift, blit, u.x + 5, u.y - 24);
   }
 
-  /** Names keep their size on screen, so they are drawn in CSS pixels. */
-  private drawLabels(units: Unit[]): void {
-    const { g, camera } = this;
-    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    g.font = '11px ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace';
-    g.textAlign = "center";
-    g.lineWidth = 3;
-    g.lineJoin = "round";
+  /** The names to show, and where on screen. */
+  private names(units: Unit[]): Plan {
+    const { camera, dpr } = this;
+    const plan: Plan = [];
     for (const u of units) {
       const { agent } = u;
       const busy = agent.status === "working" || agent.status === "waiting";
-      if (agent.id !== this.selectedUnit && !(busy && camera.zoom >= 0.9)) continue;
-      const x = (u.x - camera.x) * camera.zoom + camera.width / 2;
-      const y = (u.y - camera.y) * camera.zoom + camera.height / 2 + 14;
-      const text = agent.name || agent.project || agent.pc;
+      const selected = agent.id === this.selectedUnit;
+      if (!selected && !(busy && camera.zoom >= 0.9)) continue;
+      const x = Math.round(((u.x - camera.x) * camera.zoom + camera.width / 2) * dpr);
+      // below the feet and the selection ring
+      const y = Math.round(((u.y + 5 - camera.y) * camera.zoom + camera.height / 2) * dpr);
+      plan.push(agent.name || agent.project || agent.pc, x, y, selected);
+    }
+    return plan;
+  }
+
+  /** Names keep their size on screen, whatever the zoom. */
+  private drawNames(plan: Plan): void {
+    const { g, dpr } = this;
+    g.font = `${11 * dpr}px ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace`;
+    g.textAlign = "center";
+    g.lineWidth = 3 * dpr;
+    g.lineJoin = "round";
+    g.imageSmoothingEnabled = false;
+    const scale = Math.round(2 * dpr);
+    for (let i = 0; i < plan.length; i += 4) {
+      const [text, x, y, selected] = plan.slice(i, i + 4) as [string, number, number, boolean];
+      if (PIXEL_TEXT.test(text)) {
+        const s = textSprite(text, selected ? "#ffe27a" : "#fff8e6");
+        g.drawImage(s, x - Math.round((s.width * scale) / 2), y + scale, s.width * scale, s.height * scale);
+        continue;
+      }
       g.strokeStyle = "rgba(20,22,28,0.85)";
-      g.strokeText(text, x, y);
+      g.strokeText(text, x, y + 13 * dpr);
       g.fillStyle = "#fff8e6";
-      g.fillText(text, x, y);
+      g.fillText(text, x, y + 13 * dpr);
     }
   }
 }

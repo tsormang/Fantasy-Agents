@@ -168,7 +168,7 @@ export function settingsModal(root: HTMLElement): void {
   const effects = el("input", { type: "checkbox", checked: effectsOn() });
   effects.onchange = () => setEffects(effects.checked);
   const mapSettings = world
-    ? [el("label", { class: "enemy-choice" }, effects, el("span", { textContent: "World map effects: smoke, windmills, flags and glowing windows. Changes at once, in this browser only." }))]
+    ? [el("label", { class: "enemy-choice" }, effects, el("span", { textContent: "World map effects: waves, smoke, windmills, flags and other small movements. Turn off to save power, for example on a TV. Changes at once, in this browser only." }))]
     : [];
   const panel = el("div", { class: "box settings-box" }, el("h1", { id: "settings-title", textContent: "Settings" }), ...mapSettings, tabBar, enemies, credits, close);
   panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "true"); panel.setAttribute("aria-labelledby", "settings-title");

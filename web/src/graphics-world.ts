@@ -4,10 +4,11 @@ import type { AgentState } from "../../shared/protocol";
 import { el } from "./dom";
 import { Hud, type Appearance } from "./hud";
 import type { Store } from "./store";
-import { LAND, ROLE, drawUnit } from "./world/draw";
 import { Game } from "./world/game";
+import { LAND, ROLE } from "./world/hex";
 import { AGENT_COLOR, lookOf } from "./world/looks";
 import { mountPanels, savesModal } from "./world/panels";
+import { portrait } from "./world/units";
 
 const DOING: Record<string, string> = {
   edit: "Building",
@@ -21,13 +22,7 @@ const DOING: Record<string, string> = {
 
 const appearance: Appearance = {
   classLabel: (a) => [ROLE[a.agent], modelLabel(a.model)].filter(Boolean).join(", "),
-  portrait(a) {
-    const icon = el("canvas", { width: 64, height: 64 });
-    const g = icon.getContext("2d")!;
-    g.setTransform(2.35, 0, 0, 2.35, 30, 59);
-    drawUnit(g, 0, 0, a.agent, AGENT_COLOR[a.agent], lookOf(a.model, a.id), { t: 0, walking: false, working: false, resting: false, facing: 1 });
-    return icon;
-  },
+  portrait: (a) => portrait(a.agent, AGENT_COLOR[a.agent], lookOf(a.model, a.id)),
   describe(a: AgentState) {
     if (a.status === "idle") return "Resting";
     if (a.status === "waiting") return "Awaits your word";
