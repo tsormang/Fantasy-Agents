@@ -1,4 +1,4 @@
-// Whether /world shows moving details (waves, smoke, windmills, flags, drifting z's, flickering windows). Kept per browser, so a TV can
+// Whether /world shows moving details (smoke, windmills, flags, drifting z's, flickering windows). Kept per browser, so a TV can
 // turn them off without changing anyone else's map.
 const KEY = "fantasy-agents-world-effects";
 

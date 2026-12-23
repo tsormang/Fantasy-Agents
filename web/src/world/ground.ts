@@ -6,7 +6,7 @@ import { type Box, type Fill, type Ink, type Pix, type Pt, type Ramp, type Sprit
 const TILE: Box = { left: 46, right: 46, top: 34, bottom: 44 };
 
 export const SEA = "#1f4c55"; // also the page background in style.css
-const SEA_INK = { deep: ink("#1b444e"), glint: ink("#2e6a72"), spark: ink("#6fb0ae") };
+const SEA_INK = { deep: ink("#1b444e"), glint: ink("#2a616a"), spark: ink("#3b777d") };
 
 const TURF: Record<Theme, Ramp> = {
   claude: ramp("#2c5434", "#376539", "#457a3e", "#588e45", "#73a552"),
@@ -122,13 +122,12 @@ export function ground(d: number, theme: Theme, variant: number): Sprite {
 
 // ------------------------------------------------------------------- water
 
-export const SEA_FRAMES = 4;
 /** Side of the repeating sea pattern in art pixels. */
 export const SEA_TILE = 64;
 
-/** Open water. Waves are sized in art pixels, so the sea looks the same at every zoom. */
-export function sea(frame: number): Sprite {
-  return sprite(1, `sea:${frame}`, { left: 0, right: SEA_TILE, top: 0, bottom: SEA_TILE }, (p) => {
+/** Open water, which keeps still. Waves are sized in art pixels, so the sea looks the same at every zoom. */
+export function sea(): Sprite {
+  return sprite(1, "sea", { left: 0, right: SEA_TILE, top: 0, bottom: SEA_TILE }, (p) => {
     p.rect(ink(SEA), 0, 0, SEA_TILE, SEA_TILE);
     const rand = rng(11);
     const wave = (x: number, y: number, n: number, color: Ink): void => {
@@ -137,7 +136,7 @@ export function sea(frame: number): Sprite {
     };
     for (let i = 0; i < 34; i++) {
       const [x, y, n] = [Math.floor(rand() * SEA_TILE), Math.floor(rand() * SEA_TILE), 4 + Math.floor(rand() * 5)];
-      const age = (i + frame) % SEA_FRAMES; // each wave swells, breaks and fades in its own time
+      const age = i % 4; // a wave swells, breaks and fades; every fourth is already gone
       if (i % 3 === 0) wave(x, y, n + 2, SEA_INK.deep);
       else if (age < 3) wave(x + (age === 2 ? 1 : 0), y, n - (age === 1 ? 0 : 2), age === 1 && i % 4 === 1 ? SEA_INK.spark : SEA_INK.glint);
     }

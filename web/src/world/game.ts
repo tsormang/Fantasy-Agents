@@ -1,5 +1,5 @@
 // Canvas, input, camera and render loop of the /world map. The scene is drawn small, one canvas pixel per art
-// pixel, and then enlarged. Land is painted once into its own layer and reused until the camera or the map changes.
+// pixel, and then enlarged. Sea and land are painted once into their own layer and reused until the camera or the map changes.
 // A frame that would look the same as the last one is not drawn at all, and on a still map the loop itself rests.
 import type { AgentState, WorldTile } from "../../../shared/protocol";
 import { HEX_DIRS, hashText, hexKey } from "../../../shared/world";
@@ -8,7 +8,7 @@ import { observeSize } from "../resize";
 import type { Store } from "../store";
 import { type Bounds, Camera, MAX_ZOOM, MIN_ZOOM, crisp, detailOf, hexAt, hexCenter } from "./camera";
 import { effectsOn } from "./effects";
-import { SEA_FRAMES, SEA_TILE, border, foam, ground, mist, outline, sea, shallows } from "./ground";
+import { SEA_TILE, border, foam, ground, mist, outline, sea, shallows } from "./ground";
 import { BOX, type Stage, type Theme, stageOf, variantOf } from "./hex";
 import { AGENT_COLOR, type Look, accentOf, lookOf } from "./looks";
 import { type Blit, bedOf, fixtures, motion, objects, sleep } from "./scenery";
@@ -99,7 +99,7 @@ export class Game {
   onView: (saved: boolean) => void = () => {};
 
   private g: CanvasRenderingContext2D;
-  /** what is on screen in art pixels, and the land part of it, which has no sea */
+  /** what is on screen in art pixels, and the part of it that keeps still: sea and land */
   private small = document.createElement("canvas");
   private base = document.createElement("canvas");
   /** `small` enlarged by a whole factor, on its way to a fractional one */
@@ -107,11 +107,9 @@ export class Game {
   /** Art pixels on screen: `d` per world unit, `px` device pixels each; x,y is the first one, dx,dy hangs over the edge. */
   private grid = { d: 1, px: 1, x: 0, y: 0, w: 1, h: 1, dx: 0, dy: 0 };
   private camera = new Camera();
-  private seas: (CanvasPattern | undefined)[] = [];
   /** the frame on screen: its drawings, and its names as text, x, y, selected */
   private shownPlan: Plan = [];
   private shownNames: Plan = [];
-  private shownWaves = -1;
   private dpr = 1;
   private units = new Map<string, Unit>();
   /** agent id -> its hex on the live map */
@@ -552,8 +550,14 @@ export class Game {
   private paintLand(): void {
     this.dirty = false;
     this.align();
-    const { d, w, h } = this.grid;
-    this.base.getContext("2d")!.clearRect(0, 0, w, h);
+    const { d, x, y, w, h } = this.grid;
+    const g = this.base.getContext("2d")!;
+    // the sea pattern is fixed to the world, like the grid
+    const [sx, sy] = [x, y].map((n) => ((n % SEA_TILE) + SEA_TILE) % SEA_TILE);
+    g.setTransform(1, 0, 0, 1, -sx, -sy);
+    g.fillStyle = g.createPattern(sea().c, "repeat")!;
+    g.fillRect(sx, sy, w, h);
+    g.setTransform(1, 0, 0, 1, 0, 0);
     const blit = this.pen(this.base);
 
     const min = this.camera.toWorld(0, 0);
@@ -605,28 +609,20 @@ export class Game {
     if (!this.saved) this.drawSleepers(blit);
     for (const u of units) if (!inside(u)) this.drawWorker(blit, u);
     const names = this.names(units);
-    const waves = this.effects ? Math.floor(this.t * 1.6) % SEA_FRAMES : 0;
 
-    if (!force && waves === this.shownWaves && same(plan, this.shownPlan) && same(names, this.shownNames)) return false;
-    this.shownWaves = waves;
+    if (!force && same(plan, this.shownPlan) && same(names, this.shownNames)) return false;
     this.shownPlan = plan;
     this.shownNames = names;
-    this.compose(waves, plan);
+    this.compose(plan);
     this.present();
     this.drawNames(names);
     return true;
   }
 
   /** Sea, land and then everything in the plan, in art pixels. */
-  private compose(waves: number, plan: Plan): void {
-    const { x, y, w, h } = this.grid;
+  private compose(plan: Plan): void {
+    const { w, h } = this.grid;
     const g = this.small.getContext("2d")!;
-    // the sea pattern is fixed to the world too
-    const [sx, sy] = [x, y].map((n) => ((n % SEA_TILE) + SEA_TILE) % SEA_TILE);
-    g.setTransform(1, 0, 0, 1, -sx, -sy);
-    g.fillStyle = this.seas[waves] ??= g.createPattern(sea(waves).c, "repeat")!;
-    g.fillRect(sx, sy, w, h);
-    g.setTransform(1, 0, 0, 1, 0, 0);
     g.drawImage(this.base, 0, 0, w, h, 0, 0, w, h);
     for (let i = 0; i < plan.length; i += 4) {
       g.globalAlpha = plan[i + 3] as number;
