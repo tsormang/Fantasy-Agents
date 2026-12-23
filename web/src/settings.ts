@@ -3,6 +3,7 @@ import { creditsContent } from "./credits";
 import { getEnemyPreferences, parseEnemyPreferences, saveEnemyPreferences } from "./enemy-preferences";
 import { ENEMY_CATALOG } from "./game/enemy-catalog";
 import { arena, lite, world } from "./mode";
+import { effectsOn, setEffects } from "./world/effects";
 import { type SettingsFolder, parseSettingsDocument, readFolderSettings, rememberedSettingsFolder, settingsDocument, writeFolderSettings } from "./settings-file";
 
 const GROUPS = [
@@ -164,7 +165,12 @@ export function settingsModal(root: HTMLElement): void {
   });
   const tabBar = el("div", { class: "row setup-tabs" }, ...tabs); tabBar.setAttribute("role", "tablist");
   const close = el("button", { type: "button", class: "quiet", textContent: "Back to battlefield" });
-  const panel = el("div", { class: "box settings-box" }, el("h1", { id: "settings-title", textContent: "Settings" }), tabBar, enemies, credits, close);
+  const effects = el("input", { type: "checkbox", checked: effectsOn() });
+  effects.onchange = () => setEffects(effects.checked);
+  const mapSettings = world
+    ? [el("label", { class: "enemy-choice" }, effects, el("span", { textContent: "World map effects: smoke, windmills, flags and glowing windows. Changes at once, in this browser only." }))]
+    : [];
+  const panel = el("div", { class: "box settings-box" }, el("h1", { id: "settings-title", textContent: "Settings" }), ...mapSettings, tabBar, enemies, credits, close);
   panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "true"); panel.setAttribute("aria-labelledby", "settings-title");
   const modal = el("div", { class: "modal settings-modal" }, panel);
   const dismiss = () => { closed = true; document.removeEventListener("keydown", onKey); modal.remove(); previousFocus?.focus(); };

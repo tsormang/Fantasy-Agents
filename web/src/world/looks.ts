@@ -1,7 +1,11 @@
-// How a worker is dressed. The tool shows the agent type, the tunic the PC, and hat, trim and gear the model.
+// How a worker is dressed. Tool and tunic show the agent type, and hat, trim and gear the model.
 // Skin and hair differ per session, so two workers on the same model are still two people.
 import { type ModelFamily, modelFamily } from "../../../shared/models";
+import type { AgentKind } from "../../../shared/protocol";
 import { hashText } from "../../../shared/world";
+
+/** Tunics and land borders. Only /world uses these; the other modes colour heroes by PC. */
+export const AGENT_COLOR: Record<AgentKind, string> = { claude: "#f0832e", codex: "#2fb563", cursor: "#3d7ff0" };
 
 export type Gear = "cape" | "crown" | "beard" | "scarf" | "plume" | "goggles";
 
@@ -30,10 +34,10 @@ export const OUTFITS: Record<ModelFamily, Outfit> = {
   sol: { accent: "#f58a2a", gear: ["beard"], scale: 1.03 },
   terra: { accent: "#a06a3c", gear: ["scarf"] },
   luna: { accent: "#bccbea", gear: ["plume"], scale: 0.86 },
-  gpt: { accent: "#4fb286", gear: [] },
+  gpt: { accent: "#cfe04a", gear: [] },
   composer: { accent: "#f1ede2", gear: ["plume", "scarf"] },
   grok: { accent: "#59606e", gear: ["goggles", "cape"] },
-  gemini: { accent: "#46a6f5", gear: ["goggles"] },
+  gemini: { accent: "#86dcff", gear: ["goggles"] },
   muse: { accent: "#e2529c", gear: ["plume", "cape"] },
 };
 

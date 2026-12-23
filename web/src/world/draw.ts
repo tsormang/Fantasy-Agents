@@ -92,11 +92,62 @@ const GROUND: Record<Theme, readonly [top: string, left: string, right: string]>
   capital: ["#86b45c", "#7d6a50", "#64543f"],
 };
 
+function tuft(g: G, x: number, y: number, color: string): void {
+  line(g, color, 0.8, [x - 1.5, y - 2.2], [x, y], [x + 0.2, y - 3]);
+  line(g, color, 0.8, [x, y], [x + 1.7, y - 2]);
+}
+
+function flower(g: G, x: number, y: number, color: string): void {
+  line(g, "#4c7a37", 0.7, [x, y], [x, y - 2]);
+  disc(g, color, x, y - 2.4, 1.1);
+  disc(g, "#fff3c4", x, y - 2.4, 0.4);
+}
+
+function pebble(g: G, x: number, y: number, s: number): void {
+  disc(g, "rgba(20,28,30,0.2)", x + 0.4, y + 0.3, s * 1.2, s * 0.6);
+  disc(g, "#7d796d", x, y - s * 0.3, s, s * 0.65);
+  disc(g, "#b3af9f", x - s * 0.25, y - s * 0.5, s * 0.55, s * 0.32);
+}
+
+const TUFT: Record<Theme, string> = { claude: "#3f7034", codex: "#7d8a35", cursor: "#7b7a4e", capital: "#5f9440" };
+const FLOWERS: Record<Theme, readonly string[]> = {
+  claude: ["#f4f0e4", "#c9a2ec"],
+  codex: ["#e2553f", "#f4f0e4"],
+  cursor: ["#e8d27a"],
+  capital: ["#f6d04d", "#f29ab8", "#f4f0e4"],
+};
+
+/** Small things on the ground. Painted once per kind of hex, so they cost nothing while the map is watched. */
+function groundCover(g: G, theme: Theme, rand: () => number): void {
+  const spot = (): Pt => [(rand() - 0.5) * 60, (rand() - 0.5) * 36];
+  const rocky = theme === "cursor";
+  for (let i = 0; i < (rocky ? 6 : 13); i++) tuft(g, ...spot(), TUFT[theme]);
+  for (let i = 0; i < (rocky ? 12 : 3); i++) pebble(g, ...spot(), 0.9 + rand() * 1.3);
+  for (let i = 0; i < (rocky ? 2 : 7); i++) flower(g, ...spot(), FLOWERS[theme][i % FLOWERS[theme].length]);
+}
+
+/** Middle of the edge towards HEX_DIRS[i]. */
+const edgeMiddle = (i: number): Pt => [(CORNERS[i][0] + CORNERS[(i + 1) % 6][0]) / 2, (CORNERS[i][1] + CORNERS[(i + 1) % 6][1]) / 2];
+/** Where roads meet on a hex, just in front of its building. */
+const ROAD_HUB = 13;
+
+/** Adds the stretch of road from the middle of the hex at x,y to its edge `dir`. */
+export function roadPath(g: G, x: number, y: number, dir: number): void {
+  const [ex, ey] = edgeMiddle(dir);
+  g.moveTo(x, y + ROAD_HUB);
+  // crosses the edge at a right angle, so it joins the next hex's half without a kink
+  g.quadraticCurveTo(x + ex * 0.6, y + ey * 0.6, x + ex, y + ey);
+}
+
 export function drawGround(g: G, theme: Theme, variant: number): void {
   const [top, left, right] = GROUND[theme];
   const [, c1, c2, c3] = CORNERS;
   poly(g, left, c3, c2, [c2[0], c2[1] + DEPTH], [c3[0], c3[1] + DEPTH]);
   poly(g, right, c2, c1, [c1[0], c1[1] + DEPTH], [c2[0], c2[1] + DEPTH]);
+  // turf hanging over the cliff, and a layer in the soil
+  const below = (d: number): Pt[] => [c3, c2, c1].map(([x, y]) => [x, y + d] as const);
+  line(g, "rgba(0,0,0,0.16)", 1.2, ...below(DEPTH * 0.62));
+  line(g, TUFT[theme], 2.6, ...below(0.6));
   g.save();
   hexPath(g);
   g.fillStyle = top;
@@ -111,15 +162,25 @@ export function drawGround(g: G, theme: Theme, variant: number): void {
       poly(g, a[i & 1], [-40, i * 5], [-3, i * 5 - 9], [-3, i * 5 - 4], [-40, i * 5 + 5]);
       poly(g, b[i & 1], [2, i * 5 - 8], [40, i * 5 + 1], [40, i * 5 + 6], [2, i * 5 - 3]);
     }
-    line(g, "#d8c08a", 3.5, [-1, -30], [-1, 30]);
+    line(g, "#8f9a45", 3, [-1, -30], [-1, 30]);
   } else {
     const specks = theme === "cursor" ? ["#a6a58a", "#84826a"] : theme === "claude" ? ["#6ba254", "#4f7f3c"] : ["#97c46c", "#77a450"];
     for (let i = 0; i < 26; i++) disc(g, specks[i & 1], (rand() - 0.5) * 70, (rand() - 0.5) * 46, 1.5 + rand() * 3, 0.8 + rand() * 1.2);
   }
+  groundCover(g, theme, rand);
   if (theme === "capital") {
-    line(g, "#d8c59a", 6, [0, 6], [0, 30]);
-    line(g, "#d8c59a", 4, [-36, 10], [0, 12], [36, 10]);
+    // the square every road starts from
+    disc(g, "rgba(70,48,28,0.4)", 0, ROAD_HUB, 15, 7);
+    disc(g, "#d2b987", 0, ROAD_HUB, 13.8, 6.1);
   }
+  // light from the upper left
+  const light = g.createLinearGradient(-26, -24, 26, 24);
+  light.addColorStop(0, "rgba(255,246,206,0.2)");
+  light.addColorStop(0.5, "rgba(255,246,206,0)");
+  light.addColorStop(0.5, "rgba(18,30,52,0)");
+  light.addColorStop(1, "rgba(18,30,52,0.2)");
+  g.fillStyle = light;
+  g.fillRect(-SIZE, -SIZE, SIZE * 2, SIZE * 2);
   g.restore();
   hexPath(g, 0, 0, 0.985);
   g.strokeStyle = "rgba(255,255,255,0.16)";
@@ -210,6 +271,45 @@ const COTTAGE: HouseStyle = { wall: "#ead9b4", side: "#bda57a", roof: "#b5523b" 
 const BARN: HouseStyle = { wall: "#b8483a", side: "#88322a", roof: "#5f4a42", door: "#f0e2c4" };
 const STONE: HouseStyle = { wall: "#aaa595", side: "#7f7a6c", roof: "#4f6274" };
 
+interface Home {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  style: HouseStyle;
+  chimney?: boolean;
+}
+
+/** The house a worker lives in, per building level. Its door, window and chimney are derived from this. */
+const HOMES: Record<AgentKind, readonly (Home | null)[]> = {
+  claude: [
+    { x: -9, y: 8, w: 10, h: 7, style: LOG },
+    { x: -11, y: 8, w: 13, h: 9, style: LOG, chimney: true },
+    { x: -15, y: 9, w: 16, h: 11, style: { ...LOG, roof: "#8c4a35" }, chimney: true },
+  ],
+  codex: [
+    { x: -9, y: 7, w: 10, h: 7, style: COTTAGE, chimney: true },
+    { x: -11, y: 8, w: 14, h: 10, style: BARN },
+    { x: -17, y: 9, w: 14, h: 10, style: BARN },
+  ],
+  // a first-level miner has no house yet and sleeps in the mine
+  cursor: [
+    null,
+    { x: 7, y: 10, w: 10, h: 7, style: STONE, chimney: true },
+    { x: 5, y: 16, w: 11, h: 8, style: STONE, chimney: true },
+  ],
+};
+const MINE: Pt = [-4, 2];
+const MILL: Pt = [11, -1];
+
+const roofTop = (b: Home): number => b.y - b.h - b.w * 0.55;
+
+/** The door a finished worker goes in by, and the height its snoring rises from. */
+export function bedOf(t: WorldTile): { x: number; y: number; top: number } {
+  const home = HOMES[t.agent][levelOf(t.work) - 1];
+  return home ? { x: home.x + home.w / 2, y: home.y, top: roofTop(home) - 3.7 } : { x: MINE[0], y: MINE[1], top: MINE[1] - 14 };
+}
+
 /** Gabled house: front wall from x,y (bottom left), receding up and to the right. */
 function house(g: G, x: number, y: number, w: number, h: number, style: HouseStyle, chimney = false): void {
   const roofH = w * 0.55;
@@ -223,6 +323,11 @@ function house(g: G, x: number, y: number, w: number, h: number, style: HouseSty
   }
   const over = 1.4;
   poly(g, style.roof, [x + w / 2, y - h - roofH - over], [x + w / 2 + ox, y - h - roofH + oy - over], [x + w + ox + over, y + oy - h + over], [x + w + over, y - h + over]);
+  for (const k of [0.36, 0.7]) {
+    // rows of shingles
+    const [sx, sy] = [x + w / 2 + (w / 2 + over) * k, y - h - roofH - over + (roofH + over * 2) * k];
+    line(g, "rgba(0,0,0,0.16)", 0.7, [sx, sy], [sx + ox, sy + oy]);
+  }
   line(g, "rgba(255,255,255,0.3)", 1, [x - over, y - h + over], [x + w / 2, y - h - roofH - over], [x + w / 2 + ox, y - h - roofH + oy - over]);
   g.fillStyle = style.door ?? "#4d3524";
   g.fillRect(x + w * 0.34, y - h * 0.66, w * 0.32, h * 0.66);
@@ -237,8 +342,12 @@ function windmill(g: G, x: number, y: number): void {
   poly(g, "#a5482f", [x - 5.5, y - 23], [x, y - 32], [x + 5.5, y - 23]);
   g.fillStyle = "#4d3524";
   g.fillRect(x - 2, y - 6, 4, 6);
+}
+
+function millBlades(g: G, angle: number): void {
+  const [x, y] = MILL;
   for (let i = 0; i < 4; i++) {
-    const a = 0.5 + (i * Math.PI) / 2;
+    const a = 0.5 + angle + (i * Math.PI) / 2;
     const [dx, dy] = [Math.cos(a), Math.sin(a)];
     const [hx, hy] = [x, y - 23];
     line(g, "#5f4630", 1.2, [hx, hy], [hx + dx * 17, hy + dy * 17]);
@@ -319,18 +428,23 @@ function castle(g: G): void {
   tower(17, -8, 9, 20, "#3c6f8f");
   wall(-17, -6, 34, 10);
   tower(0, -5, 15, 34, "#b5483c");
-  line(g, "#5b4631", 1, [0, -54], [0, -64]);
-  poly(g, "#f2c14e", [0, -64], [10, -61], [0, -58]);
+  line(g, "#5b4631", 1, [0, -54], [0, -65]);
   wall(-22, 8, 44, 11);
   tower(-22, 9, 10, 19, "#3c6f8f");
   tower(22, 9, 10, 19, "#3c6f8f");
   poly(g, "#4a3424", [-5, 8], [-5, 1], [0, -3], [5, 1], [5, 8]);
 }
 
-export function drawObjects(g: G, theme: Theme, stage: Stage, variant: number): void {
+/** Everything standing on a hex. With `moving`, the parts drawMotion animates are left out. */
+export function drawObjects(g: G, theme: Theme, stage: Stage, variant: number, moving: boolean): void {
   g.lineJoin = "round";
-  if (theme === "capital") return castle(g);
+  if (theme === "capital") {
+    castle(g);
+    if (!moving) castleFlag(g, 0);
+    return;
+  }
   const { level, site: step } = stage;
+  const home = level ? HOMES[theme][level - 1] : null;
   const rand = rng(variant * 7919 + theme.length * 31);
   // back to front, so nearer things overlap farther ones
   const items: { y: number; draw: () => void }[] = [];
@@ -346,22 +460,16 @@ export function drawObjects(g: G, theme: Theme, stage: Stage, variant: number): 
       const leafy = rand() < 0.3 + variant * 0.12;
       put(ty, () => (level && i >= cleared ? stump(g, tx, ty) : leafy ? oak(g, tx, ty, h) : pine(g, tx, ty, h)));
     });
-    if (level === 1) put(8, () => house(g, -9, 8, 10, 7, LOG));
-    if (level === 2) put(8, () => house(g, -11, 8, 13, 9, LOG, true));
-    if (level === 3) {
-      put(-3, () => house(g, 3, -3, 11, 8, LOG));
-      put(9, () => house(g, -15, 9, 16, 11, { ...LOG, roof: "#8c4a35" }, true));
-    }
+    if (level === 3) put(-3, () => house(g, 3, -3, 11, 8, LOG));
     if (level) put(14, () => logs(g, 10, 14, level === 1 ? 2 : 3));
   } else if (theme === "codex") {
     put(-14, () => oak(g, -25, -8, 16));
     if (variant !== 1) put(-15, () => oak(g, 19, -13, 15));
-    if (level === 1) put(7, () => house(g, -9, 7, 10, 7, COTTAGE));
-    if (level === 2) put(8, () => house(g, -11, 8, 14, 10, BARN));
-    if (level === 3) {
-      put(-1, () => windmill(g, 11, -1));
-      put(9, () => house(g, -17, 9, 14, 10, BARN));
-    }
+    if (level === 3)
+      put(MILL[1], () => {
+        windmill(g, ...MILL);
+        if (!moving) millBlades(g, 0);
+      });
     if (level) {
       put(12, () => hay(g, 19, 10));
       put(16, () => fence(g, -24, 13, 2 + level));
@@ -373,39 +481,75 @@ export function drawObjects(g: G, theme: Theme, stage: Stage, variant: number): 
     put(12, () => rock(g, -25, 10, 4.5));
     put(13, () => rock(g, 25, 9, 3.6, "#e2b84a"));
     if (level) {
-      put(1, () => mineMouth(g, -4, 2));
+      put(1, () => mineMouth(g, ...MINE));
       put(14, () => cart(g, -8, 14));
     }
-    if (level === 2) put(9, () => house(g, 7, 10, 10, 7, STONE));
-    if (level === 3) {
-      put(5, () => headframe(g, 13, 4));
-      put(15, () => house(g, 5, 16, 11, 8, STONE, true));
-    }
+    if (level === 3) put(5, () => headframe(g, 13, 4));
   }
+  if (home) put(home.y, () => house(g, home.x, home.y, home.w, home.h, home.style, home.chimney));
   if (step !== null) put(10, () => site(g, step));
   items.sort((a, b) => a.y - b.y);
   for (const item of items) item.draw();
   if (step === null && stage.busy) scaffold(g);
 }
 
-/** Flies beside a finished building in the colour of the model that worked there. */
-export function drawPennant(g: G, x: number, y: number, color: string): void {
-  shadow(g, x, y, 3);
-  line(g, "#1f1a20", 2.2, [x, y], [x, y - 24]);
-  line(g, "#c9a36a", 1.2, [x, y], [x, y - 24]);
-  poly(g, "#1f1a20", [x, y - 25], [x + 12.5, y - 20.5], [x, y - 15]);
-  poly(g, color, [x + 0.8, y - 23.6], [x + 10.4, y - 20.4], [x + 0.8, y - 16.6]);
+/** Triangular cloth waving from a pole at its left edge. */
+function cloth(g: G, color: string, x: number, y: number, w: number, h: number, t: number): void {
+  const steps = 4;
+  const upper: Pt[] = [];
+  const lower: Pt[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const k = i / steps;
+    const sway = Math.sin(t * 4.5 - i * 1.1) * k * 1.7;
+    upper.push([x + w * k, y + (h / 2) * k + sway]);
+    lower.unshift([x + w * k, y + h - (h / 2) * k + sway]);
+  }
+  g.lineJoin = "round";
+  line(g, "#1f1a20", 1.8, ...upper, ...lower, upper[0]);
+  poly(g, color, ...upper, ...lower);
 }
 
-/** Per building level: the door a finished worker goes in by, and the height its snoring rises from. Keep in step with drawObjects. */
-const BEDS: Record<AgentKind, readonly { x: number; y: number; top: number }[]> = {
-  claude: [{ x: -4, y: 8, top: -8 }, { x: -4, y: 8, top: -12 }, { x: -7, y: 9, top: -15 }],
-  codex: [{ x: -4, y: 7, top: -9 }, { x: -4, y: 8, top: -13 }, { x: -10, y: 9, top: -12 }],
-  // a first-level miner has no house yet and sleeps in the mine
-  cursor: [{ x: -4, y: 2, top: -12 }, { x: 12, y: 10, top: -6 }, { x: 10.5, y: 16, top: -2 }],
-};
+const castleFlag = (g: G, t: number): void => cloth(g, "#f2c14e", 0.6, -64.5, 11, 6.5, t);
 
-export const bedOf = (t: WorldTile): { x: number; y: number; top: number } => BEDS[t.agent][levelOf(t.work) - 1];
+/** Foot of the pole beside a finished building; its flag has the colour of the model that worked there. */
+const PENNANT: Pt = [26, 7];
+const pennantCloth = (g: G, color: string, t: number): void => cloth(g, color, PENNANT[0] + 0.8, PENNANT[1] - 24, 11, 8.4, t);
+
+/** Drawn around the centre of the hex. With `moving`, drawMotion adds the flag. */
+export function drawPennant(g: G, color: string, moving: boolean): void {
+  const [x, y] = PENNANT;
+  shadow(g, x, y, 3);
+  line(g, "#1f1a20", 2.2, [x, y], [x, y - 25]);
+  line(g, "#c9a36a", 1.2, [x, y], [x, y - 25]);
+  if (!moving) pennantCloth(g, color, 0);
+}
+
+/** The few parts of a hex that move, drawn every frame around its centre. `inhabited`: somebody lives in the house. */
+export function drawMotion(g: G, theme: Theme, level: Stage["level"], inhabited: boolean, accent: string | null, t: number): void {
+  if (theme === "capital") return castleFlag(g, t);
+  if (!level) return;
+  if (theme === "codex" && level === 3) millBlades(g, t * 0.7);
+  const home = HOMES[theme][level - 1];
+  if (home && inhabited) {
+    // firelight in the side window
+    const [wx, wy] = [home.x + home.w * 1.3 + 1.2, home.y - home.w * 0.128 - home.h * 0.7 + 1.3];
+    const flicker = 0.75 + Math.sin(t * 5.3) * 0.13 + Math.sin(t * 8.7) * 0.12;
+    g.globalAlpha = 0.2 * flicker;
+    disc(g, "#ffc55c", wx, wy, 6.5, 5.5);
+    g.globalAlpha = 0.38 * flicker;
+    disc(g, "#ffd98a", wx, wy, 3.4, 3);
+    if (home.chimney) {
+      const [cx, cy] = [home.x + home.w * 0.95 + 1.5, roofTop(home) - 1.5];
+      for (let i = 0; i < 3; i++) {
+        const k = (t * 0.22 + i / 3) % 1;
+        g.globalAlpha = 0.55 * (1 - k) * Math.min(1, k * 8);
+        disc(g, "#efece4", cx + k * k * 9 + Math.sin(k * 7 + i) * 0.8, cy - k * 17, 1.2 + k * 2.9);
+      }
+    }
+    g.globalAlpha = 1;
+  }
+  if (accent) pennantCloth(g, accent, t);
+}
 
 /** Two z's drifting up from x,y. */
 export function drawSleep(g: G, x: number, y: number, t: number): void {
@@ -439,7 +583,7 @@ export interface Pose {
 
 const HAT: Record<AgentKind, string> = { claude: "#5a7f3a", codex: "#e0c063", cursor: "#e8a53a" };
 
-/** A worker about 20 units tall: tunic in its PC's colour, tool of its trade, outfit of its model. */
+/** A worker about 20 units tall: tunic in its agent type's colour, tool of its trade, outfit of its model. */
 export function drawUnit(g: G, x: number, y: number, kind: AgentKind, color: string, look: Look, pose: Pose): void {
   const has = (gear: Look["gear"][number]): boolean => look.gear.includes(gear);
   const hat = look.accent ?? HAT[kind];

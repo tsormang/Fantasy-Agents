@@ -1,13 +1,12 @@
 // Separate chunk: the hex world map, drawn entirely in code.
 import { modelLabel } from "../../shared/models";
 import type { AgentState } from "../../shared/protocol";
-import { pcHex } from "./arena/classes";
 import { el } from "./dom";
 import { Hud, type Appearance } from "./hud";
 import type { Store } from "./store";
 import { LAND, ROLE, drawUnit } from "./world/draw";
 import { Game } from "./world/game";
-import { lookOf } from "./world/looks";
+import { AGENT_COLOR, lookOf } from "./world/looks";
 import { mountPanels, savesModal } from "./world/panels";
 
 const DOING: Record<string, string> = {
@@ -26,7 +25,7 @@ const appearance: Appearance = {
     const icon = el("canvas", { width: 64, height: 64 });
     const g = icon.getContext("2d")!;
     g.setTransform(2.35, 0, 0, 2.35, 30, 59);
-    drawUnit(g, 0, 0, a.agent, pcHex(a.pcColor, a.pcId), lookOf(a.model, a.id), { t: 0, walking: false, working: false, resting: false, facing: 1 });
+    drawUnit(g, 0, 0, a.agent, AGENT_COLOR[a.agent], lookOf(a.model, a.id), { t: 0, walking: false, working: false, resting: false, facing: 1 });
     return icon;
   },
   describe(a: AgentState) {

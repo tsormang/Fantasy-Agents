@@ -6,14 +6,14 @@ import { api, el } from "../dom";
 import type { Store } from "../store";
 import { BUILDING, LAND, ROLE } from "./draw";
 import { CAPITAL_KEY, type Game } from "./game";
-import { OUTFITS } from "./looks";
+import { AGENT_COLOR, OUTFITS } from "./looks";
 
 const date = (ms: number): string => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const line = (textContent: string, cls = ""): HTMLElement => el("p", { class: cls, textContent });
 
-/** A line that starts with the model's colour, which doubles as the key to hats and pennants. */
-function modelLine(color: string, text: string): HTMLElement {
+/** A line that starts with a colour: the key to tunics and borders (agent), and to hats and pennants (model). */
+function colorLine(color: string, text: string): HTMLElement {
   const swatch = el("span", { class: "swatch" });
   swatch.style.background = color;
   return el("p", {}, swatch, text);
@@ -28,8 +28,8 @@ function tileLines(t: WorldTile): HTMLElement[] {
   return [
     el("h2", { textContent: first ? `${BUILDING[t.agent][0]} (under construction)` : building }),
     line(`${LAND[t.agent]} · ${first ? "first task under way" : `level ${level}${t.state === "working" ? ", being extended" : t.pcId ? ", worker asleep inside" : ""}`}`, "dim"),
-    line(`${ROLE[t.agent]} ${t.name} (${t.agent})`),
-    ...(family ? [modelLine(OUTFITS[family].accent, `Model: ${modelLabel(t.model)}`)] : []),
+    colorLine(AGENT_COLOR[t.agent], `${ROLE[t.agent]} ${t.name} (${t.agent})`),
+    ...(family ? [colorLine(OUTFITS[family].accent, `Model: ${modelLabel(t.model)}`)] : []),
     ...(t.project ? [line(`Project: ${t.project}`)] : []),
     line(t.pc ? `PC: ${t.pc} · ${t.owner}` : "This PC was removed", t.pc ? "" : "dim"),
     line(`${count(t.work, "tool call")} · ${count(t.tasks, "finished task")}${next ? ` · next level at ${next}` : ""}`),
@@ -37,17 +37,18 @@ function tileLines(t: WorldTile): HTMLElement[] {
   ];
 }
 
-function capitalLines(tiles: Map<string, WorldTile>): HTMLElement[] {
+function capitalLines(tiles: Map<string, WorldTile>, guests: number): HTMLElement[] {
   const all = [...tiles.values()];
   const kinds: AgentKind[] = ["claude", "codex", "cursor"];
   const models = MODEL_FAMILIES.map((f) => ({ f, n: all.filter((t) => modelFamily(t.model) === f).length }))
     .filter((m) => m.n)
-    .map((m) => modelLine(OUTFITS[m.f].accent, `${modelLabel(m.f)}: ${count(m.n, "hex", "hexes")}`));
+    .map((m) => colorLine(OUTFITS[m.f].accent, `${modelLabel(m.f)}: ${count(m.n, "hex", "hexes")}`));
   return [
     el("h2", { textContent: "Capital" }),
     line("Every session sets out from here.", "dim"),
+    ...(guests ? [line(`${count(guests, "worker")} without a hex asleep in the castle`)] : []),
     line(`${count(all.length, "claimed hex", "claimed hexes")} · ${count(all.reduce((n, t) => n + t.tasks, 0), "finished task")}`),
-    ...kinds.map((k) => line(`${LAND[k]} (${k}): ${all.filter((t) => t.agent === k).length}`)),
+    ...kinds.map((k) => colorLine(AGENT_COLOR[k], `${LAND[k]} (${k}): ${all.filter((t) => t.agent === k).length}`)),
     ...(models.length ? [el("h2", { textContent: "Models" }), ...models] : []),
   ];
 }
@@ -62,7 +63,7 @@ export function mountPanels(root: HTMLElement, game: Game): void {
     const tile = key ? game.shown.get(key) : undefined;
     info.hidden = !tile && key !== CAPITAL_KEY;
     if (tile) body.replaceChildren(...tileLines(tile));
-    else if (key === CAPITAL_KEY) body.replaceChildren(...capitalLines(game.shown));
+    else if (key === CAPITAL_KEY) body.replaceChildren(...capitalLines(game.shown, game.castleGuests));
   };
 
   const control = (textContent: string, label: string, onclick: () => void): HTMLElement => {

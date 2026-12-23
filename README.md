@@ -158,13 +158,19 @@ code on a 2D canvas, so it needs no downloaded art.
   building. A task that finishes without using any tool releases an unbuilt hex.
 - When a task finishes, the worker walks into its building and sleeps there, also after
   the session closes. Click the hex to select it. Resuming the session brings it back out.
-- Each PC grows its own territory, outlined in the PC's color, and prefers land
-  beside the same agent type.
+  Resting agents without a hex sleep in the castle; pick them in the Heroes list.
+- Colors show the agent type: Claude Code orange, Codex green, Cursor blue, for both
+  tunics and land borders. The PC color setting applies only to the other modes.
+- New hexes are placed near the same PC's land, beside the same agent type if possible.
 - The model sets a worker's hat, trim and gear (for example a purple cape and beard
-  for Opus, a gold crown for Fable) and the pennant beside its building. Tunics keep
-  the PC's color; skin and hair vary per session. Click the capital for the color key.
+  for Opus, a gold crown for Fable) and the pennant beside its building. Skin
+  and hair vary per session. Click the capital for the color key.
   Models need the current connector: run `node "$HOME/.fantasy-agents/fa.mjs" update`
   on each PC after deploying. Until then, workers wear the plain outfit of their trade.
+- Roads join every hex to the capital. Smoke, windmills, flags and window light move, but
+  only when zoomed in enough to see them and with at most 250 hexes on screen. **Settings →
+  World map effects** turns them off for one browser, for example on a TV; they start off
+  when the system asks for reduced motion.
 - Drag to pan, scroll or pinch to zoom, click a hex for its details. With the map
   focused, arrow keys, `+`, `-` and `0` (whole map) work too.
 - **Saved maps** opens read-only copies. One is kept automatically when a new month
