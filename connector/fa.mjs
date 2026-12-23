@@ -14,7 +14,7 @@
 //
 // Privacy: nothing is sent unless the session runs in a folder you allowed. The allow-list lives in
 // ~/.fantasy-agents/config.json and is checked here, on this machine; folder paths are never sent.
-// For an allowed folder the hook sends ONLY { agent, keyed session hash, event, activity kind, shown name }.
+// For an allowed folder the hook sends ONLY { agent, keyed session hash, event, activity kind, shown name, public model name }.
 // Prompts, commands, file paths and file contents never leave this machine.
 
 import { spawnSync } from "node:child_process";
@@ -130,6 +130,21 @@ export function activityFor(tool) {
   return "think";
 }
 
+/**
+ * Public model name ("opus-5.6"), or null. A raw model id can name a private gateway or a cloud account, so it is
+ * never sent: only a family listed here and at most a two-part version number are. Same families as shared/models.ts.
+ */
+export function modelFor(raw) {
+  const id = String(raw ?? "").toLowerCase();
+  const version = "(?:-(\\d{1,2}(?:[.-]\\d{1,2})?)(?![\\da-z]))?";
+  const find = (names) => new RegExp(`\\b(${names})\\b${version}`).exec(id);
+  let m = find("fable|opus|sonnet|haiku");
+  if (!m && (m = find("gpt"))) m[1] = /-(astra|sol|terra|luna)\b/.exec(id)?.[1] ?? "gpt";
+  m ??= find("composer|grok|gemini|muse(?:-wonder)?");
+  if (!m) return null;
+  return m[1].replace("-wonder", "") + (m[2] ? `-${m[2].replace("-", ".")}` : "");
+}
+
 const CLAUDE_LIKE = {
   SessionStart: () => ({ event: "start" }),
   UserPromptSubmit: () => ({ event: "working" }),
@@ -173,7 +188,9 @@ export function mapHook(agent, input, cfg) {
   if (!folders.length) return null;
   const hits = folders.map((f) => projectFor(f, cfg.projects));
   if (hits.some((h) => !h)) return null;
-  return { v: PROTO, agent, session: hashId(session, cfg.token), ...mapped, project: projectName(hits[0]) };
+  // Inside a sub-agent the hook names the sub-agent's model, which is not what this session runs on.
+  const model = input.agent_id ? null : modelFor(input.model_id || input.model);
+  return { v: PROTO, agent, session: hashId(session, cfg.token), ...mapped, project: projectName(hits[0]), ...(model && { model }) };
 }
 
 // --------------------------------------------------------------- hook files
@@ -490,7 +507,7 @@ async function connect(argv) {
   for (const a of targets) console.log(`  - ${AGENTS[a].label}: add hooks to ${AGENTS[a].file} (existing hooks are kept, a backup is made)`);
   console.log(`  - save the connector and a device token in ${DIR}`);
   console.log("\nNothing is reported until you allow a project folder. For allowed folders it sends only:");
-  console.log("agent type, the folder's name or your alias, and an activity kind. Never prompts, commands, paths or code.\n");
+  console.log("agent type, public model name, the folder's name or your alias, and an activity kind. Never prompts, commands, paths or code.\n");
   if (!(await confirm("Proceed?", f.yes))) return console.log("Nothing was changed.");
 
   const res = await fetch(`${url}/api/connect`, {

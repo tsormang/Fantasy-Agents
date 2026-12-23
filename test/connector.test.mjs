@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { activityFor, addHooks, mapHook, projectFor, projectName, removeHooks } from "../connector/fa.mjs";
+import { activityFor, addHooks, mapHook, modelFor, projectFor, projectName, removeHooks } from "../connector/fa.mjs";
 
 const FA = fileURLToPath(new URL("../connector/fa.mjs", import.meta.url));
 
@@ -118,6 +118,41 @@ test("event mapping per agent", () => {
 test("tool names map to activity kinds", () => {
   const cases = { Edit: "edit", Write: "edit", apply_patch: "edit", Bash: "command", shell: "command", Grep: "search", Glob: "search", Read: "read", WebFetch: "web", web_search: "web", Task: "subagent", Agent: "subagent", "": "think" };
   for (const [tool, want] of Object.entries(cases)) assert.equal(activityFor(tool), want, tool);
+});
+
+test("model ids are reduced to a public family and version", () => {
+  const cases = {
+    "claude-opus-5-6": "opus-5.6",
+    "claude-opus-4-6[1m]": "opus-4.6",
+    "claude-sonnet-4-20250514": "sonnet-4",
+    "claude-haiku-4-5-20251001": "haiku-4.5",
+    "claude-3-5-sonnet-20241022": "sonnet",
+    "claude-opus-4-7-thinking-max": "opus-4.7",
+    "gpt-6.2-sol": "sol-6.2",
+    "gpt-6.3-astra-high": "astra-6.3",
+    "gpt-6-luna": "luna-6",
+    "gpt-5.3-codex": "gpt-5.3",
+    "composer-2.5-fast": "composer-2.5",
+    "cursor-grok-4.7-high": "grok-4.7",
+    "gemini-4-neon-high": "gemini-4",
+    "muse-wonder-1.0-high": "muse-1.0",
+    default: null,
+    "acme-internal-llm": null,
+    "": null,
+  };
+  for (const [id, want] of Object.entries(cases)) assert.equal(modelFor(id), want, id);
+  assert.equal(modelFor(undefined), null);
+  assert.equal(modelFor({ secret: 1 }), null);
+});
+
+test("privacy: private parts of a model id stay on the PC, and a sub-agent's model is not the session's", () => {
+  const model = (extra, agent = "claude") => mapHook(agent, hookIn(OPEN, extra), CFG).model;
+  const arn = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-6-v1:0";
+  assert.equal(model({ model: arn }), "opus-4.6");
+  assert.ok(!JSON.stringify(mapHook("claude", hookIn(OPEN, { model: arn }), CFG)).includes("123456789012"));
+  assert.ok(!("model" in mapHook("claude", hookIn(OPEN, { model: "acme-secret-model" }), CFG)));
+  assert.equal(model({ model: "claude-haiku-4-5", agent_id: "sub-1" }), undefined);
+  assert.equal(model({ hook_event_name: "sessionStart", model: "legacy-slug", model_id: "claude-opus-5" }, "cursor"), "opus-5");
 });
 
 test("hooks merge without touching existing ones and remove cleanly", () => {

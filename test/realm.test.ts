@@ -240,7 +240,7 @@ describe("privacy", () => {
     await tick();
     const snap = v.msgs[0] as Extract<ServerMsg, { t: "snapshot" }>;
     const hero = snap.agents.find((a) => a.id === `${m.device.deviceId}:cursor:spec`)!;
-    expect(Object.keys(hero).sort()).toEqual(["activity", "agent", "id", "kills", "last", "name", "nameCategory", "owner", "ownerId", "pc", "pcColor", "pcId", "project", "since", "status"]);
+    expect(Object.keys(hero).sort()).toEqual(["activity", "agent", "id", "kills", "last", "model", "name", "nameCategory", "owner", "ownerId", "pc", "pcColor", "pcId", "project", "since", "status"]);
     expect(JSON.stringify(snap)).not.toMatch(/corp|rm -rf/);
     v.ws!.close();
 

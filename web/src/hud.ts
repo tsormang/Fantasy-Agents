@@ -12,6 +12,10 @@ export interface Battlefield {
 export interface Appearance {
   portrait(agent: AgentState): HTMLCanvasElement;
   classLabel(agent: AgentState): string;
+  /** Wording for modes that are not a battle. */
+  describe?(agent: AgentState): string;
+  stats?(busy: number, resting: number): string;
+  kills?(count: number): string;
 }
 
 const RANK: Record<string, number> = { waiting: 0, working: 1, stale: 2, idle: 3 };
@@ -76,11 +80,13 @@ export class Hud {
     this.dot.title = this.store.connected ? "Connected" : "Reconnecting";
     this.stats.textContent = this.store.denied
       ? "access revoked"
-      : `${fighting} in battle / ${list.length - fighting} in village`;
+      : this.appearance.stats?.(fighting, list.length - fighting) ?? `${fighting} in battle / ${list.length - fighting} in village`;
 
     const now = this.store.now();
     const rows = list.map((a) => {
       const icon = this.appearance.portrait(a);
+      const doing = this.appearance.describe?.(a) ?? describe(a);
+      const kills = this.appearance.kills?.(a.kills) ?? `${a.kills} slain`;
       const row = el(
         "button",
         { class: `hero${a.id === this.selected ? " sel" : ""}` },
@@ -89,7 +95,7 @@ export class Hud {
         el("span", { class: "time", textContent: ago(now - a.since) }),
         el("span", {
           class: `what ${a.status}`,
-          textContent: `${this.appearance.classLabel(a)} (${a.agent}) - ${describe(a)}${a.status === "working" && a.kills ? ` - ${a.kills} slain` : ""}`,
+          textContent: `${this.appearance.classLabel(a)} (${a.agent}) - ${doing}${a.status === "working" && a.kills ? ` - ${kills}` : ""}`,
         }),
       );
       row.title = `Owner: ${a.owner} · ${a.project}`;

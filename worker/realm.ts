@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   type AgentState,
   type ServerMsg,
+  type WorldTile,
   AGENT_KINDS,
   DROP_BUSY_AFTER_MS,
   DROP_IDLE_AFTER_MS,
@@ -14,11 +15,16 @@ import { COOKIE, bearer, hashToken, newId, newToken, readCookie, sameOrigin, ses
 import type { Env } from "./index";
 import { NAME_CATEGORIES, nameCategory, randomAgentName, type NameCategory } from "../shared/names";
 import { isPcColor } from "../shared/colors";
+import { placeTile } from "../shared/world";
 import { RequestError, SESSION_MAX_AGE_S, readBody as body } from "./security";
 
 const PAIR_TTL_MS = 10 * 60_000;
 const ALARM_EVERY_MS = 60_000;
 const MAX_SOCKETS_PER_VIEWER = 16;
+/** Tag of the live connections that show the world map. */
+const MAP_TAG = "map";
+/** Tiles per message and per stored row, well under the size limits of both. */
+const TILE_CHUNK = 1000;
 
 interface Member {
   id: string;
@@ -75,6 +81,18 @@ export class Realm extends DurableObject<Env> {
     } catch {
       /* column already exists */
     }
+    // The world map: unlike agents, tiles stay after their session ends.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tiles (q INTEGER NOT NULL, r INTEGER NOT NULL, agent_id TEXT NOT NULL UNIQUE, device_id TEXT NOT NULL, agent TEXT NOT NULL,
+        state TEXT NOT NULL, hero_name TEXT NOT NULL, name_category TEXT NOT NULL, project TEXT NOT NULL, work INTEGER NOT NULL, task_work INTEGER NOT NULL,
+        tasks INTEGER NOT NULL, founded INTEGER NOT NULL, settled INTEGER, PRIMARY KEY (q, r));
+      CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS world_saves (id TEXT PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL, tiles INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS world_save_chunks (save_id TEXT NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (save_id, n));
+    `);
+    for (const table of ["agents", "tiles"]) {
+      try { this.sql.exec(`ALTER TABLE ${table} ADD COLUMN model TEXT`); } catch { /* already migrated */ }
+    }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -101,6 +119,12 @@ export class Realm extends DurableObject<Env> {
         const me = await this.member(req);
         return me ? json({ member: me }) : err(401, "Not signed in");
       }
+      // Old maps are open to everyone who may watch the live one, spectator links included.
+      const save = path.match(/^\/world\/saves(?:\/([\w-]+))?$/);
+      if (save && m === "GET") {
+        if (!(await this.viewer(req, url))) return err(401, "Not allowed to watch");
+        return save[1] ? this.readSave(save[1]) : this.listSaves();
+      }
 
       const me = await this.member(req);
       if (!me) return err(401, "Not signed in");
@@ -115,6 +139,7 @@ export class Realm extends DurableObject<Env> {
 
       if (me.role !== "owner") return err(403, "Owner only");
 
+      if (path === "/world/saves" && m === "POST") return await this.createSave(req);
       if (path === "/invites" && m === "GET") return this.listInvites();
       if (path === "/invites" && m === "POST") return await this.createInvite(req);
       const inv = path.match(/^\/invites\/([\w-]+)$/);
@@ -382,12 +407,14 @@ export class Realm extends DurableObject<Env> {
     if (b.color !== null && !isPcColor(b.color)) return err(400, "Choose a valid PC color");
     this.sql.exec("UPDATE devices SET color = ? WHERE id = ?", b.color, id);
     const now = Date.now();
+    this.sendTiles("WHERE t.device_id = ?", id);
     for (const agent of this.agents().filter((a) => a.pcId === id)) this.broadcast({ t: "agent", agent, now });
     return json({ ok: true, color: b.color });
   }
 
   private dropDevice(id: string): void {
     this.dropAgents(id);
+    this.forgetPcOnMap(id);
     this.sql.exec("DELETE FROM device_agents WHERE device_id = ?", id);
     this.sql.exec("DELETE FROM devices WHERE id = ?", id);
   }
@@ -396,6 +423,7 @@ export class Realm extends DurableObject<Env> {
     this.sql.exec("DELETE FROM dismissed_agents WHERE device_id = ?", deviceId);
     const agents = this.sql.exec("SELECT id FROM agents WHERE device_id = ?", deviceId).toArray();
     if (!agents.length) return;
+    for (const a of agents) this.settleTile(a.id as string);
     this.sql.exec("DELETE FROM agents WHERE device_id = ?", deviceId);
     for (const a of agents) this.broadcast({ t: "gone", id: a.id as string });
   }
@@ -431,6 +459,7 @@ export class Realm extends DurableObject<Env> {
     if (device.proto !== PROTO) this.sql.exec("UPDATE devices SET proto = ? WHERE id = ?", PROTO, device.id);
 
     const now = Date.now();
+    this.saveFinishedMonth(now);
     if (now - (device.last_seen as number) > 60_000) this.sql.exec("UPDATE devices SET last_seen = ? WHERE id = ?", now, device.id);
 
     // Record that this agent's hooks really fire on this PC (drives the setup checklist).
@@ -451,12 +480,13 @@ export class Realm extends DurableObject<Env> {
       else return json({ ok: true });
     }
     if (ev.event === "end") {
+      this.settleTile(id);
       this.sql.exec("DELETE FROM agents WHERE id = ?", id);
       this.broadcast({ t: "gone", id });
       return json({ ok: true });
     }
 
-    const prev = this.sql.exec("SELECT project, status, activity, since, kills, hero_name, name_category FROM agents WHERE id = ?", id).toArray()[0] ?? dismissed;
+    const prev = this.sql.exec("SELECT project, status, activity, since, kills, hero_name, name_category, model FROM agents WHERE id = ?", id).toArray()[0] ?? dismissed;
     let status = (prev?.status as string) ?? "idle";
     let activity = (prev?.activity as string | null) ?? null;
     let since = (prev?.since as number) ?? now;
@@ -493,11 +523,16 @@ export class Realm extends DurableObject<Env> {
         since = now;
         break;
     }
+    // A session whose hero already left the village keeps the name and model written on its hex.
+    const onMap = prev?.model ? undefined : this.sql.exec("SELECT hero_name, name_category, model FROM tiles WHERE agent_id = ?", id).toArray()[0];
+    const known = prev ?? onMap;
+    // Not every hook names the model, so the last one heard of stands.
+    const model = ev.model ?? (prev?.model as string | null | undefined) ?? (onMap?.model as string | null | undefined) ?? null;
     const requestedCategory = nameCategory(ev.project);
-    const category: NameCategory = requestedCategory ?? ((prev?.name_category as NameCategory) || "fantasy");
+    const category: NameCategory = requestedCategory ?? ((known?.name_category as NameCategory) || "fantasy");
     const project = requestedCategory ? NAME_CATEGORIES.find((c) => c.id === category)!.label : ev.project ?? (prev?.project as string) ?? "";
     const used = new Set(this.sql.exec("SELECT hero_name FROM agents WHERE name_category = ? UNION SELECT hero_name FROM dismissed_agents WHERE name_category = ?", category, category).toArray().map((a) => a.hero_name as string));
-    const heroName = prev?.hero_name && prev.name_category === category ? prev.hero_name as string : randomAgentName(category, used);
+    const heroName = known?.hero_name && known.name_category === category ? known.hero_name as string : randomAgentName(category, used);
 
     this.sql.exec(
       `INSERT INTO agents (id, device_id, agent, project, status, activity, since, last, kills) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -513,15 +548,142 @@ export class Realm extends DurableObject<Env> {
       now,
       kills,
     );
-    this.sql.exec("UPDATE agents SET hero_name = ?, name_category = ? WHERE id = ?", heroName, category, id);
+    this.sql.exec("UPDATE agents SET hero_name = ?, name_category = ?, model = ? WHERE id = ?", heroName, category, model, id);
+    // Tiles go out before the agent, so the map knows where a new unit is heading.
+    if (status === "working" || status === "waiting") {
+      const toolCall = ev.event === "activity" && activity !== "think";
+      this.workTile({ id, pcId: device.id as string, agent: ev.agent, heroName, category, project, model }, toolCall, now);
+    } else if (status === "idle") this.settleTile(id);
     const agent = this.agents(id)[0];
     if (agent) this.broadcast({ t: "agent", agent, now });
     await this.scheduleAlarm();
     return json({ ok: true });
   }
 
+  // -------------------------------------------------------------- world map
+
+  private tiles(where = "", ...args: (string | number)[]): WorldTile[] {
+    return this.sql
+      .exec(
+        `SELECT t.q, t.r, t.agent_id AS agentId, t.agent, t.state, t.model, t.hero_name AS name, t.project, COALESCE(d.name, '') AS pc, COALESCE(d.id, '') AS pcId,
+           d.color AS pcColor, COALESCE(m.name, '') AS owner, t.work, t.tasks, t.founded, t.settled
+         FROM tiles t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN members m ON m.id = d.member_id ${where}`,
+        ...args,
+      )
+      .toArray() as unknown as WorldTile[];
+  }
+
+  private sendTiles(where: string, ...args: (string | number)[]): void {
+    if (!this.ctx.getWebSockets(MAP_TAG).length) return;
+    const tiles = this.tiles(where, ...args);
+    for (let i = 0; i < tiles.length; i += TILE_CHUNK)
+      this.broadcast({ t: "map", tiles: tiles.slice(i, i + TILE_CHUNK), reset: false, done: true }, MAP_TAG);
+  }
+
+  /** The session is busy: claim a hex on its first task, return to the same one on later tasks. */
+  private workTile(
+    s: { id: string; pcId: string; agent: string; heroName: string; category: string; project: string; model: string | null },
+    toolCall: boolean,
+    now: number,
+  ): void {
+    const add = toolCall ? 1 : 0;
+    const tile = this.sql.exec("SELECT state, hero_name, project, model FROM tiles WHERE agent_id = ?", s.id).toArray()[0];
+    if (!tile) {
+      const placed = this.sql.exec("SELECT q, r, device_id, agent, state FROM tiles").toArray()
+        .map((t) => ({ q: t.q as number, r: t.r as number, pcId: t.device_id as string, agent: t.agent as string, settled: t.state === "settled" }));
+      const spot = placeTile(placed, s.pcId, s.agent);
+      this.sql.exec(
+        `INSERT INTO tiles (q, r, agent_id, device_id, agent, state, hero_name, name_category, project, model, work, task_work, tasks, founded, settled)
+         VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, 0, ?, NULL)`,
+        spot.q, spot.r, s.id, s.pcId, s.agent, s.heroName, s.category, s.project, s.model, add, add, now,
+      );
+    } else {
+      // Heartbeats between tool calls change nothing on the map.
+      if (!add && tile.state === "working" && tile.hero_name === s.heroName && tile.project === s.project && tile.model === s.model) return;
+      this.sql.exec(
+        "UPDATE tiles SET state = 'working', hero_name = ?, name_category = ?, project = ?, model = ?, work = work + ?, task_work = task_work + ? WHERE agent_id = ?",
+        s.heroName, s.category, s.project, s.model, add, add, s.id,
+      );
+    }
+    this.broadcast({ t: "tile", tile: this.tiles("WHERE t.agent_id = ?", s.id)[0] }, MAP_TAG);
+  }
+
+  /** The task is over: the hex is settled for good, or released when no tool was ever used on it. */
+  private settleTile(agentId: string): void {
+    const tile = this.sql.exec("SELECT q, r, state, work FROM tiles WHERE agent_id = ?", agentId).toArray()[0];
+    if (!tile || tile.state !== "working") return;
+    if (!tile.work) {
+      this.sql.exec("DELETE FROM tiles WHERE agent_id = ?", agentId);
+      this.broadcast({ t: "tileGone", q: tile.q as number, r: tile.r as number }, MAP_TAG);
+      return;
+    }
+    this.sql.exec(
+      `UPDATE tiles SET state = 'settled', tasks = tasks + (task_work > 0), settled = CASE WHEN task_work > 0 THEN ? ELSE settled END, task_work = 0
+       WHERE agent_id = ?`,
+      Date.now(), agentId,
+    );
+    this.broadcast({ t: "tile", tile: this.tiles("WHERE t.agent_id = ?", agentId)[0] }, MAP_TAG);
+  }
+
+  /** A removed PC leaves its buildings behind, but no PC, project or member name, on the live map and in old saves. */
+  private forgetPcOnMap(deviceId: string): void {
+    const spots = this.sql.exec("SELECT q, r FROM tiles WHERE device_id = ?", deviceId).toArray();
+    this.sql.exec("UPDATE tiles SET device_id = '', project = '', agent_id = 'gone:' || q || ',' || r WHERE device_id = ?", deviceId);
+    for (const s of spots) this.sendTiles("WHERE t.q = ? AND t.r = ?", s.q as number, s.r as number);
+    const chunks = this.sql.exec("SELECT save_id, n FROM world_save_chunks").toArray();
+    for (const c of chunks) {
+      const data = this.sql.exec("SELECT data FROM world_save_chunks WHERE save_id = ? AND n = ?", c.save_id, c.n).one().data as string;
+      if (!data.includes(deviceId)) continue;
+      const tiles = (JSON.parse(data) as WorldTile[]).map((t) =>
+        t.pcId === deviceId ? { ...t, agentId: `gone:${t.q},${t.r}`, pc: "", pcId: "", pcColor: null, owner: "", project: "" } : t,
+      );
+      this.sql.exec("UPDATE world_save_chunks SET data = ? WHERE save_id = ? AND n = ?", JSON.stringify(tiles), c.save_id, c.n);
+    }
+  }
+
+  /** The first event of a new month keeps a copy of the map as the previous month left it. */
+  private saveFinishedMonth(now: number): void {
+    const month = new Date(now).toISOString().slice(0, 7);
+    const last = this.sql.exec("SELECT value FROM world_meta WHERE key = 'month'").toArray()[0]?.value as string | undefined;
+    if (last === month) return;
+    if (last) {
+      const label = new Date(`${last}-01T00:00:00Z`).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+      this.storeSave(label, "auto", now);
+    }
+    this.sql.exec("INSERT OR REPLACE INTO world_meta (key, value) VALUES ('month', ?)", month);
+  }
+
+  /** Returns the id, or null when there is no claimed land to keep. */
+  private storeSave(label: string, kind: "auto" | "manual", now: number): string | null {
+    const tiles = this.tiles();
+    if (!tiles.length) return null;
+    const id = newId();
+    for (let i = 0; i < tiles.length; i += TILE_CHUNK)
+      this.sql.exec("INSERT INTO world_save_chunks (save_id, n, data) VALUES (?, ?, ?)", id, i / TILE_CHUNK, JSON.stringify(tiles.slice(i, i + TILE_CHUNK)));
+    this.sql.exec("INSERT INTO world_saves (id, label, kind, created, tiles) VALUES (?, ?, ?, ?, ?)", id, label, kind, now, tiles.length);
+    return id;
+  }
+
+  private listSaves(): Response {
+    return json({ saves: this.sql.exec("SELECT id, label, kind, created, tiles FROM world_saves ORDER BY created DESC").toArray() });
+  }
+
+  private readSave(id: string): Response {
+    const save = this.sql.exec("SELECT id, label, kind, created, tiles FROM world_saves WHERE id = ?", id).toArray()[0];
+    if (!save) return err(404, "No such save");
+    const chunks = this.sql.exec("SELECT data FROM world_save_chunks WHERE save_id = ? ORDER BY n", id).toArray();
+    return json({ save, tiles: chunks.flatMap((c) => JSON.parse(c.data as string) as WorldTile[]) });
+  }
+
+  private async createSave(req: Request): Promise<Response> {
+    const b = await body(req);
+    const now = Date.now();
+    const id = this.storeSave(cleanName(b.label, 40) || "Saved map", "manual", now);
+    return id ? json({ id }) : err(409, "There is no claimed land to save yet");
+  }
+
   private agents(id?: string): AgentState[] {
-    const q = `SELECT a.id, a.agent, d.name AS pc, d.id AS pcId, d.color AS pcColor, m.name AS owner, m.id AS ownerId, a.hero_name AS name, a.name_category AS nameCategory, a.project, a.status, a.activity, a.since, a.last, a.kills
+    const q = `SELECT a.id, a.agent, d.name AS pc, d.id AS pcId, d.color AS pcColor, m.name AS owner, m.id AS ownerId, a.hero_name AS name, a.name_category AS nameCategory, a.model, a.project, a.status, a.activity, a.since, a.last, a.kills
                FROM agents a JOIN devices d ON d.id = a.device_id JOIN members m ON m.id = d.member_id`;
     const cur = id ? this.sql.exec(`${q} WHERE a.id = ?`, id) : this.sql.exec(`${q} ORDER BY a.since`);
     return cur.toArray() as unknown as AgentState[];
@@ -538,6 +700,7 @@ export class Realm extends DurableObject<Env> {
       const quiet = now - a.last;
       const busy = a.status !== "idle";
       if ((busy && quiet > DROP_BUSY_AFTER_MS) || (!busy && quiet > DROP_IDLE_AFTER_MS)) {
+        this.settleTile(a.id);
         this.sql.exec("DELETE FROM agents WHERE id = ?", a.id);
         this.broadcast({ t: "gone", id: a.id });
       } else if ((a.status === "working" || a.status === "waiting") && quiet > STALE_AFTER_MS) {
@@ -561,11 +724,21 @@ export class Realm extends DurableObject<Env> {
     const access: SocketAccess = viewer.kind === "member"
       ? { kind: "member", hash: viewer.session.hash, expiresAt: viewer.session.expiresAt }
       : { kind: "spectator", id: viewer.tag.slice("share:".length) };
-    this.ctx.acceptWebSocket(pair[1], [viewer.tag, ...(access.kind === "member" ? [`session:${access.hash}`] : [])]);
+    const map = url.searchParams.get("map") === "1";
+    this.ctx.acceptWebSocket(pair[1], [viewer.tag, ...(access.kind === "member" ? [`session:${access.hash}`] : []), ...(map ? [MAP_TAG] : [])]);
     pair[1].serializeAttachment(access);
     await this.scheduleAlarm();
     const snapshot: ServerMsg = { t: "snapshot", agents: this.agents(), now: Date.now() };
     pair[1].send(JSON.stringify(snapshot));
+    if (map) {
+      const tiles = this.tiles();
+      let i = 0;
+      do {
+        const part: ServerMsg = { t: "map", tiles: tiles.slice(i, i + TILE_CHUNK), reset: i === 0, done: i + TILE_CHUNK >= tiles.length };
+        pair[1].send(JSON.stringify(part));
+        i += TILE_CHUNK;
+      } while (i < tiles.length);
+    }
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -582,9 +755,9 @@ export class Realm extends DurableObject<Env> {
     }
   }
 
-  private broadcast(msg: ServerMsg): void {
+  private broadcast(msg: ServerMsg, tag?: string): void {
     const text = JSON.stringify(msg);
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.ctx.getWebSockets(tag)) {
       if (!this.socketAuthorized(ws)) continue;
       try {
         ws.send(text);

@@ -1,0 +1,185 @@
+// DOM around the world map: hex details, zoom buttons and the browser for saved maps.
+import { MODEL_FAMILIES, modelFamily, modelLabel } from "../../../shared/models";
+import type { AgentKind, WorldSave, WorldTile } from "../../../shared/protocol";
+import { LEVELS, levelOf } from "../../../shared/world";
+import { api, el } from "../dom";
+import type { Store } from "../store";
+import { BUILDING, LAND, ROLE } from "./draw";
+import { CAPITAL_KEY, type Game } from "./game";
+import { OUTFITS } from "./looks";
+
+const date = (ms: number): string => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+const line = (textContent: string, cls = ""): HTMLElement => el("p", { class: cls, textContent });
+
+/** A line that starts with the model's colour, which doubles as the key to hats and pennants. */
+function modelLine(color: string, text: string): HTMLElement {
+  const swatch = el("span", { class: "swatch" });
+  swatch.style.background = color;
+  return el("p", {}, swatch, text);
+}
+
+function tileLines(t: WorldTile): HTMLElement[] {
+  const family = modelFamily(t.model);
+  const level = levelOf(t.work);
+  const next = (LEVELS as readonly number[])[level]; // undefined at the top level
+  const building = BUILDING[t.agent][level - 1];
+  const first = t.state === "working" && !t.tasks;
+  return [
+    el("h2", { textContent: first ? `${BUILDING[t.agent][0]} (under construction)` : building }),
+    line(`${LAND[t.agent]} · ${first ? "first task under way" : `level ${level}${t.state === "working" ? ", being extended" : t.pcId ? ", worker asleep inside" : ""}`}`, "dim"),
+    line(`${ROLE[t.agent]} ${t.name} (${t.agent})`),
+    ...(family ? [modelLine(OUTFITS[family].accent, `Model: ${modelLabel(t.model)}`)] : []),
+    ...(t.project ? [line(`Project: ${t.project}`)] : []),
+    line(t.pc ? `PC: ${t.pc} · ${t.owner}` : "This PC was removed", t.pc ? "" : "dim"),
+    line(`${count(t.work, "tool call")} · ${count(t.tasks, "finished task")}${next ? ` · next level at ${next}` : ""}`),
+    line(`Founded ${date(t.founded)}${t.settled ? ` · last finished ${date(t.settled)}` : ""}`, "dim"),
+  ];
+}
+
+function capitalLines(tiles: Map<string, WorldTile>): HTMLElement[] {
+  const all = [...tiles.values()];
+  const kinds: AgentKind[] = ["claude", "codex", "cursor"];
+  const models = MODEL_FAMILIES.map((f) => ({ f, n: all.filter((t) => modelFamily(t.model) === f).length }))
+    .filter((m) => m.n)
+    .map((m) => modelLine(OUTFITS[m.f].accent, `${modelLabel(m.f)}: ${count(m.n, "hex", "hexes")}`));
+  return [
+    el("h2", { textContent: "Capital" }),
+    line("Every session sets out from here.", "dim"),
+    line(`${count(all.length, "claimed hex", "claimed hexes")} · ${count(all.reduce((n, t) => n + t.tasks, 0), "finished task")}`),
+    ...kinds.map((k) => line(`${LAND[k]} (${k}): ${all.filter((t) => t.agent === k).length}`)),
+    ...(models.length ? [el("h2", { textContent: "Models" }), ...models] : []),
+  ];
+}
+
+export function mountPanels(root: HTMLElement, game: Game): void {
+  // Details of the clicked hex. Only `body` is replaced, so the close button keeps keyboard focus.
+  const body = el("div");
+  const close = el("button", { type: "button", class: "quiet", textContent: "Close" });
+  const info = el("div", { class: "tile-info box", hidden: true }, body, close);
+  close.onclick = () => game.inspect(null);
+  game.onInspect = (key) => {
+    const tile = key ? game.shown.get(key) : undefined;
+    info.hidden = !tile && key !== CAPITAL_KEY;
+    if (tile) body.replaceChildren(...tileLines(tile));
+    else if (key === CAPITAL_KEY) body.replaceChildren(...capitalLines(game.shown));
+  };
+
+  const control = (textContent: string, label: string, onclick: () => void): HTMLElement => {
+    const b = el("button", { type: "button", class: "quiet", textContent, title: label, onclick });
+    b.setAttribute("aria-label", label);
+    return b;
+  };
+  const controls = el(
+    "div",
+    { class: "map-controls" },
+    control("-", "Zoom out", () => game.zoom(0.8)),
+    control("Fit", "Show the whole map", () => game.fitAll()),
+    control("+", "Zoom in", () => game.zoom(1.25)),
+  );
+  root.append(info, controls);
+
+  // the roster can leave a saved map too, not only the banner's own button
+  game.onView = (saved) => {
+    if (!saved) root.querySelector(".save-banner")?.remove();
+  };
+}
+
+function showSave(root: HTMLElement, game: Game, save: WorldSave, tiles: WorldTile[]): void {
+  root.querySelector(".save-banner")?.remove();
+  const back = el("button", { type: "button", textContent: "Back to live map" });
+  const banner = el("div", { class: "save-banner box" }, el("span", { textContent: `Viewing save: ${save.label} (${date(save.created)})` }), back);
+  back.onclick = () => game.view(null);
+  game.view(tiles);
+  root.append(banner);
+}
+
+export function savesModal(root: HTMLElement, store: Store, game: Game): void {
+  if (root.querySelector(".saves-modal")) return;
+  const previousFocus = document.activeElement as HTMLElement | null;
+  const watch = store.watchToken ? `?watch=${encodeURIComponent(store.watchToken)}` : "";
+  const list = el("ul", { class: "list" });
+  const status = el("p", { class: "dim", textContent: "Loading saves..." });
+  status.setAttribute("role", "status");
+  const say = (text: string, error = false): void => {
+    status.className = error ? "err" : "dim";
+    status.textContent = text;
+  };
+
+  const load = async (): Promise<void> => {
+    const { saves } = await api<{ saves: WorldSave[] }>(`/world/saves${watch}`);
+    say(saves.length ? "" : "No saves yet. The first is made when a new month begins.");
+    list.replaceChildren(
+      ...saves.map((s) => {
+        const open = el("button", { type: "button", class: "quiet", textContent: "View" });
+        open.setAttribute("aria-label", `View ${s.label}`);
+        open.onclick = async () => {
+          open.disabled = true;
+          try {
+            const data = await api<{ save: WorldSave; tiles: WorldTile[] }>(`/world/saves/${s.id}${watch}`);
+            dismiss();
+            showSave(root, game, data.save, data.tiles);
+          } catch (e) {
+            open.disabled = false;
+            say((e as Error).message, true);
+          }
+        };
+        return el("li", {}, el("span", { textContent: `${s.label} · ${date(s.created)} · ${count(s.tiles, "hex", "hexes")}` }), open);
+      }),
+    );
+  };
+
+  const manage: HTMLElement[] = [];
+  if (store.saves === "manage") {
+    const name = el("input", { placeholder: "Name (optional)", maxLength: 40 });
+    name.setAttribute("aria-label", "Name of the new save");
+    const save = el("button", { textContent: "Save now" });
+    const form = el("form", { class: "row" }, el("div", { class: "grow" }, name), save);
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      save.disabled = true;
+      try {
+        await api("/world/saves", "POST", { label: name.value });
+        name.value = "";
+        await load();
+      } catch (x) {
+        say((x as Error).message, true);
+      } finally {
+        save.disabled = false;
+      }
+    };
+    manage.push(form);
+  }
+
+  const close = el("button", { type: "button", class: "quiet", textContent: "Back to the map" });
+  const panel = el(
+    "div",
+    { class: "box" },
+    el("h1", { id: "saves-title", textContent: "Saved maps" }),
+    el("p", { textContent: "A copy of the world is kept every month. Viewing one never changes the live map." }),
+    ...manage,
+    status,
+    list,
+    close,
+  );
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-labelledby", "saves-title");
+  const modal = el("div", { class: "modal saves-modal" }, panel);
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") dismiss();
+  };
+  function dismiss(): void {
+    document.removeEventListener("keydown", onKey);
+    modal.remove();
+    previousFocus?.focus();
+  }
+  close.onclick = dismiss;
+  modal.onclick = (e) => {
+    if (e.target === modal) dismiss();
+  };
+  document.addEventListener("keydown", onKey);
+  root.append(modal);
+  close.focus();
+  load().catch((e: Error) => say(e.message, true));
+}

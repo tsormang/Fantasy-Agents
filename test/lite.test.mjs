@@ -11,15 +11,16 @@ function compile(file) {
 }
 
 const modeCode = compile("../web/src/mode.ts");
-test("lite routes keep spectator tokens, options and fragments when switching", () => {
-  for (const pathname of ["/watch/abc-123", "/lite/watch/abc-123"]) {
+test("graphics modes keep spectator tokens, options and fragments when switching", () => {
+  for (const [prefix, nextPrefix] of [["", "/lite"], ["/lite", "/arena"], ["/arena", "/world"], ["/world", ""]]) {
+    const pathname = prefix + "/watch/abc-123";
     const context = vm.createContext({ exports: {}, location: { pathname, search: "?night=0", hash: "#heroes" } });
     vm.runInContext(modeCode, context);
     const mode = context.exports;
     assert.equal(mode.path, "/watch/abc-123");
-    assert.equal(mode.alternateModePath(), (mode.lite ? "/watch/abc-123" : "/lite/watch/abc-123") + "?night=0#heroes");
-    assert.equal(mode.modePath("/"), mode.lite ? "/lite" : "/");
-    assert.equal(mode.modePath("/admin"), mode.lite ? "/lite/admin" : "/admin");
+    assert.equal(mode.alternateModePath(), nextPrefix + "/watch/abc-123?night=0#heroes");
+    assert.equal(mode.modePath("/"), prefix || "/");
+    assert.equal(mode.modePath("/admin"), prefix + "/admin");
   }
 });
 

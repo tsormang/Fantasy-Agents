@@ -52,6 +52,9 @@ export function landingPage(root: HTMLElement): void {
                 textContent: "Arena (3D)",
               }),
             ]),
+        ...(mode === "full" || mode === "lite"
+          ? [el("a", { class: "btn quiet", href: modePath("/", "world") + location.search, textContent: "World map" })]
+          : []),
       ),
       el(
         "div",
@@ -389,7 +392,7 @@ export async function connectModal(root: HTMLElement, initialTab: "connect" | "e
         el("p", {
           class: "dim",
           textContent:
-            "A connected PC reports nothing until you allow a project folder on it. For allowed folders it only ever sends: agent type, the folder's name (or an alias you choose) and an activity kind. Sessions in every other folder send nothing at all.",
+            "A connected PC reports nothing until you allow a project folder on it. For allowed folders it only ever sends: agent type, public model name, the folder's name (or an alias you choose) and an activity kind. Sessions in every other folder send nothing at all.",
         }),
         );
       } catch (x) {

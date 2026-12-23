@@ -72,10 +72,10 @@ export function makeEnemyMesh(
   assets?: ArenaAssets | null,
 ): { mesh: THREE.Group; animator: CharAnimator | null } {
   // Bosses: Quaternius Giant (primary) or Orc — distinctly larger than skeleton fodder.
-  if (kind === "boss") {
-    const bossName = assets?.has("quaternius", "giant")
+  if (kind === "boss" && assets) {
+    const bossName = assets.has("quaternius", "giant")
       ? "giant"
-      : assets?.has("quaternius", "orc")
+      : assets.has("quaternius", "orc")
         ? "orc"
         : null;
     if (bossName) {

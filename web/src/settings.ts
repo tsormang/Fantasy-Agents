@@ -2,7 +2,7 @@ import { el } from "./dom";
 import { creditsContent } from "./credits";
 import { getEnemyPreferences, parseEnemyPreferences, saveEnemyPreferences } from "./enemy-preferences";
 import { ENEMY_CATALOG } from "./game/enemy-catalog";
-import { arena, lite } from "./mode";
+import { arena, lite, world } from "./mode";
 import { type SettingsFolder, parseSettingsDocument, readFolderSettings, rememberedSettingsFolder, settingsDocument, writeFolderSettings } from "./settings-file";
 
 const GROUPS = [
@@ -135,6 +135,9 @@ export function settingsModal(root: HTMLElement): void {
       : []),
     ...(arena
       ? [el("p", { class: "dim", textContent: "These choices affect full graphics. Arena (3D) uses its own small procedural enemy set." })]
+      : []),
+    ...(world
+      ? [el("p", { class: "dim", textContent: "These choices affect full graphics. The world map has no enemies." })]
       : []),
     el("div", { class: "row" }, search, all, none, count), ...groups,
     el("div", { class: "settings-save" }, el("div", { class: "row" }, save, choose, download), folderLabel,

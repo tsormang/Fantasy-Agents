@@ -735,6 +735,65 @@ ul.list li span {
 /* The lite renderer draws at world resolution and lets CSS enlarge the pixels. */
 .lite canvas.field { image-rendering: pixelated; }
 
+/* World map: drag and pinch belong to the map, not to the browser. */
+html.world,
+html.world body {
+  background: #1f4c55;
+}
+canvas.world-field {
+  touch-action: none;
+  outline: none;
+}
+.tile-info {
+  position: absolute;
+  top: calc(var(--hud-top, 40px) + 8px);
+  left: 8px;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  width: 270px;
+  max-width: calc(100% - 16px);
+}
+.tile-info[hidden] {
+  display: none;
+}
+.tile-info p {
+  margin: 0 0 6px;
+  overflow-wrap: break-word;
+}
+.tile-info {
+  max-height: 60%;
+  overflow-y: auto;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border: 1px solid var(--ink);
+}
+.map-controls {
+  position: absolute;
+  bottom: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.map-controls button + button {
+  margin-left: 6px;
+}
+.save-banner {
+  position: absolute;
+  bottom: 56px;
+  bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 16px);
+  text-align: center;
+}
+.save-banner button {
+  margin-left: 10px;
+}
+
 /* Arena (Three.js) uses WebGL; keep HUD readable over the dungeon. */
 html.arena,
 html.arena body {

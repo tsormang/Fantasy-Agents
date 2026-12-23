@@ -36,6 +36,7 @@ A connected PC reports **nothing** until its owner allows a project folder on it
 For a session in an allowed folder the connector sends only:
 
 - the agent type (`claude`, `codex`, `cursor`);
+- the public model name, reduced on the PC to a known family and version such as `opus-5.6` or `sol-6.2`. Raw model ids are never sent, because they can contain a gateway name or cloud account number; an unrecognised model sends nothing;
 - a session id, which is an HMAC of the tool's session id keyed with that PC's device token, so it cannot be recomputed or matched against a session id by anyone else;
 - the event (`start`, `working`, `activity`, `waiting`, `idle`, `end`) and an activity kind (`edit`, `command`, `search`, `read`, `web`, `subagent`, `think`);
 - the name of the allowed folder, or the alias you gave it. This is the name of the folder you allowed, never of the subfolder or worktree the agent happens to be in.
@@ -44,9 +45,11 @@ Prompts, commands, tool input, file names, paths and code never leave the machin
 
 Separately, `connect` and `status` send the PC's name and which of the three tools have hooks installed. The name defaults to the computer's hostname; the connector asks for it, so pick something else if the hostname identifies your employer.
 
-What the server keeps: for each live session one row with the fields above plus timestamps and a tool-call count, deleted when the session ends or goes quiet; for each PC its name, a hash of its token and when it was last heard from. There is no history, and the Worker does not log events.
+What the server keeps: for each live session one row with the fields above plus timestamps and a tool-call count, deleted when the session ends or goes quiet; for each PC its name, a hash of its token and when it was last heard from. The Worker does not log events.
 
-Who sees what: every signed-in member **and everyone holding a spectator link** sees every hero: agent type, project name or alias, PC name, the PC owner's member name, status, activity kind and timing. If a project name should not be visible to those people, give the folder an alias or do not allow it.
+**The world map is a lasting record**, collected whether or not anyone opens `/world`. Each session that used at least one tool leaves one hex behind: agent type, model name, session id, hero name, project name or alias, PC, owner, total tool calls, finished tasks, and when it was founded and last finished. Monthly and manual saves copy the same fields. Removing a PC erases its PC, project and owner names and session ids from the live map and from every save; the anonymous buildings remain. Disallowing a folder stops new reports but does not erase hexes it already left.
+
+Who sees what: every signed-in member **and everyone holding a spectator link** sees every hero: agent type, model name, project name or alias, PC name, the PC owner's member name, status, activity kind and timing. If a project name should not be visible to those people, give the folder an alias or do not allow it.
 
 ## Get the sprites
 
@@ -101,6 +104,7 @@ npm run typecheck
 
 `http://localhost:8787/?demo` shows scripted fake agents; add `&night=1` to force night lighting.
 `http://localhost:8787/arena?demo` shows the Three.js dungeon arena.
+`http://localhost:8787/world?demo` shows the hex world map.
 Local owner sign-in uses `ADMIN_TOKEN` from `.dev.vars` (git-ignored).
 
 ### Lightweight graphics
@@ -122,7 +126,7 @@ Lite reduces graphics work; the browser compatibility target below still applies
 Open **`/arena`** for a low-poly isometric dungeon arena built with Three.js.
 Heroes enter through a north gate to fight; enemies pour in from side and south
 gates. The mode shares the same sign-in, live agents, demo and spectator links
-as full and lite. Mode links cycle Full → Lite → Arena → Full.
+as full and lite. Mode links cycle Full → Lite → Arena → World → Full.
 
 - Demo: `/arena?demo`
 - Spectator: `/arena/watch/YOUR_TOKEN`
@@ -136,6 +140,38 @@ under `Kenney Arena/` at the repo root:
 
 Without those files the arena still runs using procedural meshes.
 Arena targets modern browsers (not the Samsung TV legacy bundle).
+
+### World map
+
+Open **`/world`** for a hex map in the spirit of the old Civilization games. It
+starts with a capital. A session that begins working sends a unit to a new hex;
+when its task finishes, the hex stays settled for good. Everything is drawn in
+code on a 2D canvas, so it needs no downloaded art.
+
+| Agent | Role | Land | Buildings (from 1, 25 and 100 tool calls) |
+| --- | --- | --- | --- |
+| Claude Code | Woodcutter | Forest | Lumber camp, woodcutter's lodge, sawmill |
+| Codex | Farmer | Farmland | Homestead, barn, windmill |
+| Cursor | Miner | Hills | Mine, quarry, deep mine |
+
+- Each session owns one hex. Resuming it sends the unit back to upgrade the same
+  building. A task that finishes without using any tool releases an unbuilt hex.
+- When a task finishes, the worker walks into its building and sleeps there, also after
+  the session closes. Click the hex to select it. Resuming the session brings it back out.
+- Each PC grows its own territory, outlined in the PC's color, and prefers land
+  beside the same agent type.
+- The model sets a worker's hat, trim and gear (for example a purple cape and beard
+  for Opus, a gold crown for Fable) and the pennant beside its building. Tunics keep
+  the PC's color; skin and hair vary per session. Click the capital for the color key.
+  Models need the current connector: run `node "$HOME/.fantasy-agents/fa.mjs" update`
+  on each PC after deploying. Until then, workers wear the plain outfit of their trade.
+- Drag to pan, scroll or pinch to zoom, click a hex for its details. With the map
+  focused, arrow keys, `+`, `-` and `0` (whole map) work too.
+- **Saved maps** opens read-only copies. One is kept automatically when a new month
+  (UTC) begins; the village owner can also save at any time. Saves cannot be restored.
+- The map starts empty when this version is deployed: earlier work was never recorded.
+
+Demo: `/world?demo`. Spectator: `/world/watch/YOUR_TOKEN`.
 
 ### Samsung TV browsers
 

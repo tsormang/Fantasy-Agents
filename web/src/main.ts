@@ -2,7 +2,7 @@ import "./polyfills";
 import { startDemo } from "./demo";
 import { api, el } from "./dom";
 import { restoreLocalEnemySettings } from "./settings-file";
-import { alternateModePath, mode, modePath, modeSwitchLabel, modeSwitchTitle, path } from "./mode";
+import { alternateModePath, mode, modePath, modeSwitchLabel, modeSwitchTitle, path, world } from "./mode";
 import { type Member, adminPage, connectModal, joinPage, landingPage } from "./pages";
 import { Store, connect } from "./store";
 
@@ -30,6 +30,7 @@ function battlefield(store: Store, actions: HTMLElement[] = []): void {
 async function loadGraphics(): Promise<typeof import("./graphics-lite")> {
   if (mode === "lite") return import("./graphics-lite");
   if (mode === "arena") return import("./graphics-arena");
+  if (mode === "world") return import("./graphics-world");
   return import("./graphics");
 }
 
@@ -39,7 +40,8 @@ async function main(): Promise<void> {
   graphics.loadSkins();
   if (query.has("demo")) {
     const store = new Store();
-    startDemo(store);
+    if (world) (await import("./world/demo")).startWorldDemo(store);
+    else startDemo(store);
     battlefield(store);
     return;
   }
@@ -50,7 +52,8 @@ async function main(): Promise<void> {
   const watch = path.match(/^\/watch\/([\w-]+)$/);
   if (watch) {
     const store = new Store();
-    connect(store, watch[1]);
+    store.saves = "view";
+    connect(store, watch[1], world);
     battlefield(store);
     store.onChange(() => {
       if (store.denied && !root.querySelector(".modal")) {
@@ -71,7 +74,8 @@ async function main(): Promise<void> {
 
   const store = new Store();
   store.memberId = me.id;
-  connect(store);
+  store.saves = me.role === "owner" ? "manage" : "view";
+  connect(store, undefined, world);
   const connectBtn = el("button", { textContent: "Connect PC" });
   connectBtn.onclick = () => void connectModal(root);
   const actions: HTMLElement[] = [connectBtn];
