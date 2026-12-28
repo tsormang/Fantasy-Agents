@@ -38,6 +38,7 @@ For a session in an allowed folder the connector sends only:
 - the agent type (`claude`, `codex`, `cursor`);
 - the public model name, reduced on the PC to a known family and version such as `opus-5.6` or `sol-6.2`. Raw model ids are never sent, because they can contain a gateway name or cloud account number; an unrecognised model sends nothing;
 - a session id, which is an HMAC of the tool's session id keyed with that PC's device token, so it cannot be recomputed or matched against a session id by anyone else;
+- when a sub-agent starts, an id for it, made with the same keyed HMAC;
 - the event (`start`, `working`, `activity`, `waiting`, `idle`, `end`) and an activity kind (`edit`, `command`, `search`, `read`, `web`, `subagent`, `think`);
 - the name of the allowed folder, or the alias you gave it. This is the name of the folder you allowed, never of the subfolder or worktree the agent happens to be in.
 
@@ -47,7 +48,7 @@ Separately, `connect` and `status` send the PC's name and which of the three too
 
 What the server keeps: for each live session one row with the fields above plus timestamps and a tool-call count, deleted when the session ends or goes quiet; for each PC its name, a hash of its token and when it was last heard from. The Worker does not log events.
 
-**The world map is a lasting record**, collected whether or not anyone opens `/world`. Each session that used at least one tool leaves one hex behind: agent type, model name, session id, hero name, project name or alias, PC, owner, total tool calls, finished tasks, and when it was founded and last finished. Monthly and manual saves copy the same fields. Removing a PC erases its PC, project and owner names and session ids from the live map and from every save; the anonymous buildings remain. Disallowing a folder stops new reports but does not erase hexes it already left.
+**The world map is a lasting record**, collected whether or not anyone opens `/world`. Each session that used at least one tool leaves one hex behind: agent type, model name, session id, hero name, project name or alias, PC, owner, total tool calls, finished tasks, and when it was founded and last finished. Each of its sub-agents, up to six, leaves another hex with the same names and the sub-agent's id. Monthly and manual saves copy the same fields. Removing a PC erases its PC, project and owner names and session ids from the live map and from every save; the anonymous buildings remain. Disallowing a folder stops new reports but does not erase hexes it already left.
 
 Who sees what: every signed-in member **and everyone holding a spectator link** sees every hero: agent type, model name, project name or alias, PC name, the PC owner's member name, status, activity kind and timing. If a project name should not be visible to those people, give the folder an alias or do not allow it.
 
@@ -144,31 +145,48 @@ Arena targets modern browsers (not the Samsung TV legacy bundle).
 ### World map
 
 Open **`/world`** for a hex map in the spirit of the old Civilization games. It
-starts with a capital. A session that begins working sends a unit to a new hex;
+starts with three castles, one each for Claude Code, Codex and Cursor, five hexes apart.
+A session that begins working sends a unit from its program's castle to a new hex;
 when its task finishes, the hex stays settled for good. Everything is pixel art drawn
 in code on a 2D canvas, so it needs no downloaded art. Zooming redraws the map at one of
 four detail levels, from small icons to single shingles and buttons, instead of enlarging it.
 
-| Agent | Role | Land | Buildings (from 1, 25 and 100 tool calls) |
-| --- | --- | --- | --- |
-| Claude Code | Woodcutter | Forest | Lumber camp, woodcutter's lodge, sawmill |
-| Codex | Farmer | Farmland | Homestead, barn, windmill |
-| Cursor | Miner | Hills | Mine, quarry, deep mine |
+Which land a session settles is up to chance, for every program alike:
 
+| Land | Buildings (from 1, 25 and 100 tool calls) |
+| --- | --- |
+| Forest | Lumber camp, woodcutter's lodge, sawmill |
+| Farmland | Homestead, barn, windmill |
+| Hills | Mine, quarry, deep mine |
+| Lakeside | Fishing hut, boathouse, lighthouse |
+| Snowfield | Trapper's cabin, winter lodge, beacon tower |
+| Desert | Nomad tent, adobe house, pyramid |
+| Orchard | Fruit picker's hut, cider house, winery |
+| Marsh | Herbalist's hut, alchemist's house, witch tower |
+
+- Each sub-agent leaves a field next to the hex of its session: wheat, vegetables, flowers,
+  pumpkins or a sheep pasture, without a building. The crop grows when the session's task
+  finishes. A session has at most six fields. This needs the current connector (see below).
+- Where hexes of two programs touch, both sides fortify the shared edge: stakes during the
+  first task, then a palisade or wooden tower, and stone from building level 2. Fields get a
+  low fence. Workers at the front take turns between their building and their walls, and shots
+  fly across. This is only for show: no land, building or worker is ever lost.
 - Each session owns one hex. Resuming it sends the unit back to upgrade the same
   building. A task that finishes without using any tool releases an unbuilt hex.
 - When a task finishes, the worker walks into its building and sleeps there, also after
   the session closes. Click the hex to select it. Resuming the session brings it back out.
-  Resting agents without a hex sleep in the castle; pick them in the Heroes list.
+  Resting agents without a hex sleep in their program's castle; pick them in the Heroes list.
 - Colors show the agent type: Claude Code orange, Codex green, Cursor blue, for both
   tunics and land borders. The PC color setting applies only to the other modes.
-- New hexes are placed near the same PC's land, beside the same agent type if possible.
+- Each program's land grows out of its own castle, a little faster towards the middle, where
+  the three meet. Within it, hexes of one PC tend to stay together.
 - The model sets a worker's hat, trim and gear (for example a purple cape and beard
   for Opus, a gold crown for Fable) and the pennant beside its building. Skin
-  and hair vary per session. Click the capital for the color key.
-  Models need the current connector: run `node "$HOME/.fantasy-agents/fa.mjs" update`
-  on each PC after deploying. Until then, workers wear the plain outfit of their trade.
-- Smoke, windmills, flags and window light move, but
+  and hair vary per session. Click a castle for the color key.
+  Models and sub-agent fields need the current connector: run `node "$HOME/.fantasy-agents/fa.mjs" update`
+  on each PC after deploying. Until then, workers wear the plain outfit of their trade and
+  sub-agents leave no fields.
+- Smoke, windmills, flags, window light and shots at the front move, but
   only when zoomed in enough to see them and with at most 250 hexes on screen. **Settings →
   World map effects** turns them off for one browser, for example on a TV; they start off
   when the system asks for reduced motion. The map is only redrawn when something on it
@@ -177,7 +195,8 @@ four detail levels, from small icons to single shingles and buttons, instead of 
   focused, arrow keys, `+`, `-` and `0` (whole map) work too.
 - **Saved maps** opens read-only copies. One is kept automatically when a new month
   (UTC) begins; the village owner can also save at any time. Saves cannot be restored.
-- The map starts empty when this version is deployed: earlier work was never recorded.
+- A map from before the three castles is kept as the save "Before the three castles". Its hexes
+  keep their history but move to new places around the castles, once, after deploying.
 
 Demo: `/world?demo`. Spectator: `/world/watch/YOUR_TOKEN`.
 

@@ -14,7 +14,7 @@
 //
 // Privacy: nothing is sent unless the session runs in a folder you allowed. The allow-list lives in
 // ~/.fantasy-agents/config.json and is checked here, on this machine; folder paths are never sent.
-// For an allowed folder the hook sends ONLY { agent, keyed session hash, event, activity kind, shown name, public model name }.
+// For an allowed folder the hook sends ONLY { agent, keyed session hash, event, activity kind, shown name, public model name, keyed sub-agent hash }.
 // Prompts, commands, file paths and file contents never leave this machine.
 
 import { spawnSync } from "node:child_process";
@@ -152,7 +152,7 @@ const CLAUDE_LIKE = {
   PostToolUse: () => ({ event: "activity", activity: "think" }),
   PermissionRequest: () => ({ event: "waiting" }),
   Notification: (i) => (i.notification_type === "permission_prompt" ? { event: "waiting" } : null),
-  SubagentStart: () => ({ event: "activity", activity: "subagent" }),
+  SubagentStart: (i) => ({ event: "activity", activity: "subagent", sub: i.agent_id }),
   Stop: () => ({ event: "idle" }),
   SessionEnd: () => ({ event: "end" }),
 };
@@ -160,7 +160,8 @@ const CLAUDE_LIKE = {
 const CURSOR = {
   sessionStart: () => ({ event: "start" }),
   beforeSubmitPrompt: () => ({ event: "working" }),
-  postToolUse: (i) => ({ event: "activity", activity: activityFor(i.tool_name) }),
+  // Cursor's own sub-agent hook can block, so a sub-agent is counted when its Task call returns
+  postToolUse: (i) => ({ event: "activity", activity: activityFor(i.tool_name), ...(/^task$/i.test(i.tool_name) && { sub: i.tool_use_id }) }),
   afterFileEdit: () => ({ event: "activity", activity: "edit" }),
   afterShellExecution: () => ({ event: "activity", activity: "command" }),
   afterMCPExecution: () => ({ event: "activity", activity: "command" }),
@@ -190,7 +191,11 @@ export function mapHook(agent, input, cfg) {
   if (hits.some((h) => !h)) return null;
   // Inside a sub-agent the hook names the sub-agent's model, which is not what this session runs on.
   const model = input.agent_id ? null : modelFor(input.model_id || input.model);
-  return { v: PROTO, agent, session: hashId(session, cfg.token), ...mapped, project: projectName(hits[0]), ...(model && { model }) };
+  const { sub, ...event } = mapped;
+  return {
+    v: PROTO, agent, session: hashId(session, cfg.token), ...event, project: projectName(hits[0]),
+    ...(model && { model }), ...(sub && { sub: hashId(sub, cfg.token) }),
+  };
 }
 
 // --------------------------------------------------------------- hook files
@@ -507,7 +512,7 @@ async function connect(argv) {
   for (const a of targets) console.log(`  - ${AGENTS[a].label}: add hooks to ${AGENTS[a].file} (existing hooks are kept, a backup is made)`);
   console.log(`  - save the connector and a device token in ${DIR}`);
   console.log("\nNothing is reported until you allow a project folder. For allowed folders it sends only:");
-  console.log("agent type, public model name, the folder's name or your alias, and an activity kind. Never prompts, commands, paths or code.\n");
+  console.log("agent type, public model name, the folder's name or your alias, an activity kind, and anonymous session and sub-agent ids. Never prompts, commands, paths or code.\n");
   if (!(await confirm("Proceed?", f.yes))) return console.log("Nothing was changed.");
 
   const res = await fetch(`${url}/api/connect`, {
@@ -602,7 +607,8 @@ async function update() {
 
 function throttled(ev) {
   // Collapse bursts of tool calls: at most one activity event every 2 s per session.
-  if (ev.event !== "activity") return false;
+  // Sub-agents often start together, and each one has its own field on the map.
+  if (ev.event !== "activity" || ev.sub) return false;
   const file = path.join(os.tmpdir(), `fa-${ev.session}.json`);
   const now = Date.now();
   try {

@@ -28,6 +28,8 @@ export interface AgentEvent {
   project?: string;
   /** Model family and version, see models.ts. Missing from older connectors and for unrecognised models. */
   model?: string;
+  /** Keyed hash of the sub-agent that just started, only with activity "subagent". Missing from older connectors. */
+  sub?: string;
 }
 
 /** One hero on the battlefield. */
@@ -59,6 +61,8 @@ export interface WorldTile {
   r: number;
   /** AgentState.id of the session that works here; an opaque placeholder once its PC was removed */
   agentId: string;
+  /** Only on the field of a sub-agent: the agentId of the session that sent it out, or a placeholder once its PC was removed */
+  parent?: string | null;
   agent: AgentKind;
   state: "working" | "settled";
   /** Model last seen working here. Missing from saves made before models were reported. */
@@ -87,6 +91,8 @@ export interface WorldSave {
   kind: "auto" | "manual";
   created: number;
   tiles: number;
+  /** Where the castles stood, see LAYOUT in world.ts. 1 is the single capital of the first maps. */
+  layout: number;
 }
 
 export type ServerMsg =
@@ -115,6 +121,7 @@ export function parseEvent(raw: unknown): AgentEvent | null {
   const project = clean(o.project, 40);
   if (project) ev.project = project;
   if (isModel(o.model)) ev.model = o.model;
+  if (ev.activity === "subagent" && typeof o.sub === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(o.sub)) ev.sub = o.sub;
   return ev;
 }
 

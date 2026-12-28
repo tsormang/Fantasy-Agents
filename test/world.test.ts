@@ -1,8 +1,8 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ServerMsg, WorldTile } from "../shared/protocol";
+import { AGENT_KINDS, type AgentKind, type ServerMsg, type WorldTile } from "../shared/protocol";
 import { isModel, modelLabel } from "../shared/models";
-import { type PlacedTile, HEX_DIRS, hexDistance, hexKey, levelOf, placeTile } from "../shared/world";
+import { type PlacedTile, CASTLES, LAYOUT, MAX_FIELDS, hexDistance, hexKey, levelOf, placeField, placeTile } from "../shared/world";
 
 const BASE = "https://world.test";
 const realm = () => env.REALM.get(env.REALM.idFromName("realm"));
@@ -53,49 +53,57 @@ async function liveMap(cookie: string): Promise<WorldTile[]> {
 const TOOL = { activity: "edit" };
 
 describe("placement", () => {
-  const grow = (order: [pc: string, agent: string][]): PlacedTile[] => {
+  const castles = Object.values(CASTLES);
+  const grow = (count: number, kinds: readonly AgentKind[] = AGENT_KINDS): PlacedTile[] => {
     const tiles: PlacedTile[] = [];
-    for (const [pcId, agent] of order) tiles.push({ ...placeTile(tiles, pcId, agent), pcId, agent, settled: true });
+    for (let i = 0; i < count; i++) {
+      const [pcId, agent] = [`pc${i % 2}`, kinds[i % kinds.length]];
+      tiles.push({ ...placeTile(tiles, pcId, agent), pcId, agent, settled: true });
+    }
     return tiles;
   };
-  const touches = (a: PlacedTile, list: PlacedTile[]) => list.some((b) => b !== a && hexDistance(a, b) === 1);
 
-  it("starts beside the capital, never reuses a hex and always touches claimed land", () => {
-    const tiles = grow(Array.from({ length: 60 }, (_, i) => [`pc${i % 3}`, ["claude", "codex", "cursor"][i % 3]]));
-    expect(new Set([hexKey(0, 0), ...tiles.map((t) => hexKey(t.q, t.r))]).size).toBe(61);
-    expect(hexDistance(tiles[0], { q: 0, r: 0 })).toBe(1);
+  it("puts the castles 4 to 6 hexes apart", () => {
+    for (const a of castles) for (const b of castles) if (a !== b) expect([4, 5, 6]).toContain(hexDistance(a, b));
+  });
+
+  it("grows each program's land out of its own castle, without reusing a hex", () => {
+    const tiles = grow(90);
+    expect(new Set([...castles, ...tiles].map((t) => hexKey(t.q, t.r))).size).toBe(93);
     tiles.forEach((t, i) => {
-      const before = new Set([hexKey(0, 0), ...tiles.slice(0, i).map((b) => hexKey(b.q, b.r))]);
-      expect(HEX_DIRS.some(([dq, dr]) => before.has(hexKey(t.q + dq, t.r + dr)))).toBe(true);
+      const own = [CASTLES[t.agent], ...tiles.slice(0, i).filter((b) => b.agent === t.agent)];
+      expect(own.some((b) => hexDistance(b, t) === 1)).toBe(true);
+      // nobody settles at the foot of a rival's castle
+      for (const kind of AGENT_KINDS) if (kind !== t.agent) expect(hexDistance(CASTLES[kind], t)).toBeGreaterThan(1);
     });
   });
 
-  it("gives newcomers their own side of the capital and keeps each PC's land together", () => {
-    const tiles = grow([["a", "claude"], ["b", "claude"], ["a", "claude"], ["b", "claude"], ["a", "claude"], ["b", "claude"]]);
-    expect(hexDistance(tiles[0], tiles[1])).toBe(2);
-    for (const t of tiles) expect(touches(t, tiles.filter((o) => o.pcId === t.pcId))).toBe(true);
+  it("makes every pair of rivals meet early", () => {
+    const tiles = grow(45);
+    for (const [a, b] of [["claude", "codex"], ["codex", "cursor"], ["claude", "cursor"]])
+      expect(tiles.some((s) => s.agent === a && tiles.some((t) => t.agent === b && hexDistance(s, t) === 1)), `${a} and ${b}`).toBe(true);
   });
 
-  it("prefers land beside the same agent type", () => {
-    const tiles: PlacedTile[] = [
-      { q: 1, r: 0, pcId: "a", agent: "claude", settled: true },
-      { q: 0, r: 1, pcId: "a", agent: "claude", settled: true },
-      { q: -1, r: 1, pcId: "a", agent: "codex", settled: true },
-    ];
-    const near = (agent: string) => {
-      const spot = placeTile(tiles, "a", agent);
-      return tiles.filter((t) => t.agent === agent && hexDistance(t, spot) === 1).length;
-    };
-    expect(near("claude")).toBeGreaterThan(0);
-    expect(near("codex")).toBeGreaterThan(0);
+  it("still finds land for a program that rivals have closed in", () => {
+    const wall: PlacedTile[] = [];
+    for (let q = -6; q <= 6; q++)
+      for (let r = -6; r <= 6; r++) {
+        const n = hexDistance({ q, r }, CASTLES.claude);
+        if (n === 1 || n === 2) wall.push({ q, r, pcId: "a", agent: n === 1 ? "claude" : "codex", settled: true });
+      }
+    const spot = placeTile(wall, "a", "claude");
+    expect([...castles, ...wall].some((t) => hexKey(t.q, t.r) === hexKey(spot.q, spot.r))).toBe(false);
   });
 
-  it("still finds land for a PC that is boxed in", () => {
-    const ring = HEX_DIRS.map(([q, r], i) => ({ q, r, pcId: i ? "b" : "a", agent: "claude", settled: true }));
-    const outer: PlacedTile[] = [];
-    for (let i = 0; i < 12; i++) outer.push({ ...placeTile([...ring, ...outer], "b", "claude"), pcId: "b", agent: "claude", settled: true });
-    const all = [...ring, ...outer];
-    expect(all.some((t) => hexKey(t.q, t.r) === hexKey(placeTile(all, "a", "claude").q, placeTile(all, "a", "claude").r))).toBe(false);
+  it("puts a sub-agent's field beside the hex of its session when there is room", () => {
+    const home = placeTile([], "a", "claude");
+    const tiles: PlacedTile[] = [{ ...home, pcId: "a", agent: "claude", settled: false }];
+    for (let i = 0; i < 3; i++) {
+      const field = placeField(tiles, "claude", home);
+      expect(hexDistance(field, home)).toBe(1);
+      expect([...castles, ...tiles].some((t) => hexKey(t.q, t.r) === hexKey(field.q, field.r))).toBe(false);
+      tiles.push({ ...field, pcId: "a", agent: "claude", settled: false });
+    }
   });
 
   it("levels up with tool calls", () => {
@@ -169,6 +177,55 @@ describe("world map", () => {
     });
     await runDurableObjectAlarm(realm());
     expect(await m.tile("silent")).toMatchObject({ state: "settled", tasks: 1 });
+  });
+
+  it("plants one field per sub-agent, up to a limit, and finishes them with the task", async () => {
+    const m = await setup();
+    const sub = (name: string) => m.send("boss", "activity", { activity: "subagent", sub: name });
+    const fields = async () => (await liveMap(m.cookie)).filter((t) => t.parent === m.id("boss"));
+    // the activity alone also covers tools that only manage sub-agents
+    await m.send("boss", "activity", { activity: "subagent" });
+    expect(await fields()).toHaveLength(0);
+    await sub("one");
+    await sub("one");
+    await sub("two");
+    expect(await fields()).toHaveLength(2);
+    for (const f of await fields()) expect(f).toMatchObject({ state: "working", agent: "claude", project: "map-project" });
+    for (let i = 0; i < MAX_FIELDS + 2; i++) await sub(`more-${i}`);
+    expect(await fields()).toHaveLength(MAX_FIELDS);
+    await m.send("boss", "end");
+    expect((await fields()).every((f) => f.state === "settled")).toBe(true);
+    expect(await m.tile("boss")).toMatchObject({ state: "settled", parent: null });
+
+    await api(`/devices/${m.device.deviceId}`, { cookie: m.cookie, method: "DELETE" });
+    const live = await liveMap(m.cookie);
+    expect(JSON.stringify(live)).not.toContain(m.device.deviceId);
+    expect(live.filter((t) => t.parent === "gone").length).toBeGreaterThanOrEqual(MAX_FIELDS);
+  });
+
+  it("moves an older map around the castles once, and keeps the old one as a save", async () => {
+    const m = await setup();
+    for (const s of ["old-a", "old-b"]) await m.send(s, "activity", TOOL);
+    await m.send("old-a", "activity", { activity: "subagent", sub: "helper" });
+    const before = await liveMap(m.cookie);
+    await runInDurableObject(realm(), (o, state) => {
+      const { sql } = state.storage;
+      sql.exec("DELETE FROM world_meta WHERE key = 'layout'");
+      // on the old map this was ordinary land
+      sql.exec("UPDATE tiles SET q = ?, r = ? WHERE agent_id = ?", CASTLES.codex.q, CASTLES.codex.r, m.id("old-a"));
+      (o as any).moveToCurrentLayout();
+      (o as any).moveToCurrentLayout();
+    });
+    const after = await liveMap(m.cookie);
+    expect(after.map((t) => t.agentId).sort()).toEqual(before.map((t) => t.agentId).sort());
+    const spots = [...Object.values(CASTLES), ...after].map((t) => hexKey(t.q, t.r));
+    expect(new Set(spots).size).toBe(spots.length);
+    expect(Math.max(...after.map((t) => t.q))).toBeLessThan(1000);
+    const saves = (await api("/world/saves", { cookie: m.cookie })).data.saves.filter((s: any) => s.label === "Before the three castles");
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ layout: 1, tiles: before.length });
+    const manual = await api("/world/saves", { cookie: m.cookie, body: { label: "now" } });
+    expect((await api(`/world/saves/${manual.data.id}`, { cookie: m.cookie })).data.save.layout).toBe(LAYOUT);
   });
 
   it("sends map messages only to viewers that asked for the map", async () => {

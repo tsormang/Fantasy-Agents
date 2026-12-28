@@ -1,35 +1,36 @@
 // Pixel art of everything that stands on a hex, and the few parts of it that move.
-import type { AgentKind, WorldTile } from "../../../shared/protocol";
 import { levelOf } from "../../../shared/world";
 import { rng } from "../game/pix";
-import { BOX, type Stage, type Theme } from "./hex";
+import { BOX, type Field, type Land, type Stage, isField } from "./hex";
 import { type Fill, type Ink, type Pix, type Pt, type Ramp, type Sprite, dither, ink, noise, ramp, shades, speck, sprite, tone } from "./pixel";
 
 /** Puts a drawing on the map, its anchor at u,v in world units. */
 export type Blit = (s: Sprite, u: number, v: number, alpha?: number) => void;
 
-const LINE = ink("#231a27");
+export const LINE = ink("#231a27");
 const LEAF_LINE = ink("#132c2b");
 const ROCK_LINE = ink("#2b2830");
 /** From far away an outline would be all there is to see. */
-const edge = (p: Pix, color: Ink): Ink => (p.d < 0.5 ? 0 : color);
+export const edge = (p: Pix, color: Ink): Ink => (p.d < 0.5 ? 0 : color);
 
 const PINE = ramp("#17403a", "#1f5540", "#2c6d45", "#43894d", "#6cab5c");
+const FROSTED = ramp("#1f4a4c", "#3f7470", "#8fb3b8", "#d3e4ea", "#ffffff");
+const WILLOW = ramp("#2a3f33", "#40583a", "#5b7443", "#7d9150", "#a3b068");
 const OAK = ramp("#1f4d35", "#2f6a38", "#46873e", "#67a549", "#97c65f");
-const WOOD = ramp("#3f2a24", "#5f4030", "#84593a", "#ab7b4b", "#cfa269");
+export const WOOD = ramp("#3f2a24", "#5f4030", "#84593a", "#ab7b4b", "#cfa269");
 const CUT = ramp("#9a6f42", "#c79a5f", "#e6c288");
-const STONE = ramp("#403d45", "#5b5759", "#7b766f", "#9d978a", "#bfb9a7", "#dcd7c5");
+export const STONE = ramp("#403d45", "#5b5759", "#7b766f", "#9d978a", "#bfb9a7", "#dcd7c5");
 const SNOW = ramp("#8fa6bd", "#b9cbd8", "#e2ecf0", "#ffffff");
 const STRAW = ramp("#8f6426", "#c29236", "#e2ba50", "#f7dc80");
 const IRON = ramp("#25262d", "#43464f", "#6b707a", "#a3a9b0");
 const EARTH = ramp("#6b4a30", "#8d6a43", "#ab8757", "#c5a472");
-const DARK = ink("#17131a");
-const LIGHT = ink("#ffe08a");
+export const DARK = ink("#17131a");
+export const LIGHT = ink("#ffe08a");
 const BRIGHT = ink("#fff6cf");
 
 // ---------------------------------------------------------------- nature
 
-function pine(p: Pix, x: number, y: number, h: number, seed: number): void {
+function pine(p: Pix, x: number, y: number, h: number, seed: number, needles: Ramp = PINE): void {
   const { d } = p;
   p.shadow(x + 1.5, y, h * 0.32);
   p.part(d < 1 ? 0 : LEAF_LINE, () => {
@@ -48,23 +49,24 @@ function pine(p: Pix, x: number, y: number, h: number, seed: number): void {
         if (last && Math.abs(i) > 1 && speck(i, tier, seed) < 0.3) continue; // ragged tips of the branches
         const across = half ? i / half : 0;
         const t = 0.66 - across * 0.3 - (tier && within < 0.3 ? 0.24 : 0) - (last ? 0.12 : 0) + (speck(i, j, seed) - 0.5) * 0.34;
-        p.px(cx + i, base - rows + j, tone(PINE, t, cx + i, j, 0.2));
+        p.px(cx + i, base - rows + j, tone(needles, t, cx + i, j, 0.2));
       }
     }
   });
 }
 
-function oak(p: Pix, x: number, y: number, h: number, seed: number): void {
+function oak(p: Pix, x: number, y: number, h: number, seed: number, leaves: Ramp = OAK, fruit?: Ink): void {
   p.shadow(x + 1.5, y, h * 0.36);
   p.part(p.d < 1 ? 0 : LEAF_LINE, () => {
     p.rect((_x, _y, u) => WOOD[u < x ? 2 : 1], x - 1.2, y - h * 0.4, 2.4, h * 0.4);
     if (p.d > 1) p.line(WOOD[1], 0.8, [x, y - h * 0.3], [x + h * 0.14, y - h * 0.45]);
     const clump = (cx: number, cy: number, r: number, light: number): void =>
-      p.oval((px, py, a, b) => tone(OAK, light - a * 0.2 - b * 0.34 + (noise(px / p.d, py / p.d, 1.7, seed) - 0.5) * 0.55, px, py, 0.25), x + cx * h, y + cy * h, r * h, r * h * 0.9);
+      p.oval((px, py, a, b) => tone(leaves, light - a * 0.2 - b * 0.34 + (noise(px / p.d, py / p.d, 1.7, seed) - 0.5) * 0.55, px, py, 0.25), x + cx * h, y + cy * h, r * h, r * h * 0.9);
     clump(0.17, -0.46, 0.21, 0.36);
     clump(-0.2, -0.48, 0.2, 0.46);
     clump(0.12, -0.68, 0.24, 0.5);
     clump(-0.09, -0.7, 0.25, 0.6);
+    if (fruit && p.d >= 0.5) for (const [a, b] of [[-0.22, -0.5], [0.02, -0.62], [0.2, -0.48], [-0.08, -0.82], [0.2, -0.74]]) p.rect(fruit, x + a * h, y + b * h, 1.2, 1.2);
   });
 }
 
@@ -138,6 +140,146 @@ function fence(p: Pix, x: number, y: number, n: number): void {
   }
 }
 
+function reeds(p: Pix, x: number, y: number, seed: number): void {
+  if (p.d < 0.5) return;
+  for (let i = 0; i < 5; i++) {
+    const [u, h] = [x + i * 1.6 - 3, 5 + speck(i, 1, seed) * 4];
+    p.line(WILLOW[i % 2 ? 2 : 1], 0.5, [u, y], [u + 0.6, y - h]);
+    if (i % 2) p.rect(WOOD[1], u, y - h - 1, 1, 2.5);
+  }
+}
+
+function cactus(p: Pix, x: number, y: number, h: number): void {
+  p.shadow(x + 1, y, 3.5);
+  p.part(edge(p, LEAF_LINE), () => {
+    const skin = (cx: number): Fill => (px, py, u) => tone(OAK, 0.62 - (u - cx) * 0.2 - (p.d >= 1 && px % 3 === 0 ? 0.15 : 0), px, py, 0.15);
+    p.rect(skin(x), x - 1.5, y - h, 3, h);
+    p.rect(skin(x), x - 5, y - h * 0.55, 4, 1.8);
+    p.rect(skin(x - 4), x - 5, y - h * 0.8, 1.8, h * 0.3);
+    p.rect(skin(x), x + 1, y - h * 0.4, 4, 1.8);
+    p.rect(skin(x + 4), x + 3.4, y - h * 0.7, 1.8, h * 0.34);
+  });
+}
+
+function toadstool(p: Pix, x: number, y: number, s: number, cap: Ramp): void {
+  p.shadow(x, y, s * 0.7);
+  p.part(edge(p, LINE), () => {
+    p.rect(CUT[2], x - s * 0.18, y - s * 0.7, s * 0.36, s * 0.7);
+    p.oval((px, py, a, b) => tone(cap, 0.62 - a * 0.2 - b * 0.25, px, py, 0.2), x, y - s * 0.8, s * 0.62, s * 0.36);
+    if (p.d >= 1) for (const [a, b] of [[-0.3, 0.8], [0.05, 0.98], [0.3, 0.78]]) p.rect(BRIGHT, x + a * s, y - b * s, 1, 1);
+  });
+}
+
+function barrel(p: Pix, x: number, y: number): void {
+  p.shadow(x + 0.5, y, 3.4);
+  p.part(edge(p, LINE), () => {
+    p.rect((px, py, u, v) => (v > y - 1.8 || (v < y - 4.6 && v > y - 5.6) ? IRON[2] : tone(WOOD, 0.75 - (u - x) * 0.12, px, py, 0.2)), x - 2.4, y - 6, 4.8, 6);
+    p.oval(WOOD[4], x, y - 6, 2.2, 1);
+  });
+}
+
+function boat(p: Pix, x: number, y: number): void {
+  p.part(edge(p, LINE), () => {
+    p.poly((px, py, _u, v) => tone(WOOD, 0.8 - (y - v < 2 ? 0.35 : 0), px, py, 0.2), [x - 7, y - 3.5], [x + 7, y - 3.5], [x + 4.5, y], [x - 4.5, y]);
+    p.rect(DARK, x - 5, y - 3.5, 10, 0.8);
+  });
+}
+
+function jetty(p: Pix, x: number, y: number, n: number): void {
+  p.part(edge(p, LINE), () => {
+    for (const k of [1, n]) p.rect(WOOD[0], x + k * 3 - 1, y + k, 1.4, 4);
+    p.poly((px) => WOOD[p.d >= 1 && px % 3 === 0 ? 1 : 3], [x, y - 2], [x + n * 3, y - 2 + n], [x + n * 3, y + 1 + n], [x, y + 1]);
+  });
+}
+
+function snowman(p: Pix, x: number, y: number): void {
+  p.shadow(x + 0.5, y, 4);
+  p.part(edge(p, ROCK_LINE), () => {
+    for (const [dy, r] of [[-3, 3.4], [-8, 2.4]]) p.oval((px, py, a, b) => tone(SNOW, 0.8 - a * 0.25 - b * 0.2, px, py, 0.2), x, y + dy, r);
+    p.rect(DARK, x - 2, y - 13, 4, 2.5);
+    if (p.d >= 1) {
+      p.rect(ink("#f58a2a"), x + 0.5, y - 8.5, 2.5, 1);
+      p.rect(ink("#d5503f"), x - 2.4, y - 6.4, 5, 1);
+    }
+  });
+}
+
+// ------------------------------------------------------------ small gardens
+
+function scarecrow(p: Pix, x: number, y: number): void {
+  p.shadow(x, y, 3);
+  p.part(edge(p, LINE), () => {
+    p.rect(WOOD[2], x - 0.5, y - 14, 1.2, 14);
+    p.rect(ink("#a8553d"), x - 5, y - 11, 10, 2);
+    p.rect(ink("#b9643f"), x - 2, y - 11, 4, 5.5);
+    p.oval(STRAW[3], x, y - 13.5, 2);
+    p.rect(WOOD[1], x - 3, y - 16, 6, 1);
+    p.rect(WOOD[1], x - 1.6, y - 18, 3.2, 2);
+  });
+}
+
+function pumpkin(p: Pix, x: number, y: number, s: number): void {
+  const skin = shades("#ee8330");
+  p.shadow(x, y, s);
+  p.part(edge(p, LINE), () => {
+    p.oval((px, py, a, b) => tone(skin, 0.62 - a * 0.2 - b * 0.18 - (p.d >= 1 && Math.abs(Math.abs(a) - 0.4) < 0.12 ? 0.2 : 0), px, py, 0.15), x, y - s * 0.75, s, s * 0.8);
+    p.rect(OAK[2], x - 0.5, y - s * 1.75, 1.2, 1.6);
+  });
+}
+
+function sheep(p: Pix, x: number, y: number, facing: 1 | -1): void {
+  p.shadow(x, y, 4.5);
+  p.part(edge(p, LINE), () => {
+    for (const u of [-2.5, 1.5]) p.rect(DARK, x + u, y - 2, 1, 2);
+    p.oval((px, py, a, b) => tone(SNOW, 0.85 - a * 0.12 - b * 0.3 + (speck(px, py) - 0.5) * 0.25, px, py, 0.2), x, y - 4.5, 4.4, 3);
+    p.oval(ink("#4a4048"), x + facing * 4.4, y - 5.5, 1.6, 1.8);
+  });
+}
+
+function bush(p: Pix, x: number, y: number, bloom: Ink): void {
+  p.shadow(x, y, 4);
+  p.part(edge(p, LEAF_LINE), () =>
+    p.oval((px, py, a, b) => (speck(px, py, 4) > (p.d < 1 ? 0.55 : 0.78) ? bloom : tone(OAK, 0.6 - a * 0.2 - b * 0.3, px, py, 0.25)), x, y - 2.6, 4, 2.8),
+  );
+}
+
+const BLOOM = ["#f39abb", "#c79bf0", "#f8d34c", "#e4573f", "#f2eee2"].map((c) => ink(c));
+
+/** Flat land of a sub-agent. While its session is still at work, the crop is only coming up. */
+function garden(p: Pix, theme: Field, young: boolean, put: (y: number, draw: () => void) => void, rand: () => number): void {
+  put(-14, () => fence(p, 4, -16, 4));
+  put(18, () => fence(p, -27, 12, 4));
+  const rows = (each: (x: number, y: number, i: number) => void): void => {
+    let i = 0;
+    for (const y of [-8, -1, 6])
+      for (const x of [-22, -12, 11, 21]) {
+        const [u, v, n] = [x + (rand() - 0.5) * 3, y + Math.abs(x) * -0.1 + 4 + rand() * 2, i++];
+        put(v, () => each(u, v, n));
+      }
+  };
+  if (theme === "pasture") {
+    const flock: [number, number, 1 | -1][] = [[-15, -4, 1], [12, 2, -1], [-4, 9, 1], [20, -5, 1]];
+    for (const [x, y, side] of flock.slice(0, young ? 1 : 4)) put(y, () => sheep(p, x, y, side));
+    return;
+  }
+  if (young) {
+    if (p.d >= 0.5) rows((x, y) => p.line(OAK[3], 0.5, [x - 1, y - 2], [x, y], [x + 1, y - 2]));
+    return;
+  }
+  if (theme === "wheat") {
+    put(2, () => scarecrow(p, 1, 2));
+    put(-5, () => hay(p, 19, -5));
+    put(10, () => hay(p, -14, 10));
+  } else if (theme === "vegetables") {
+    rows((x, y, i) => {
+      if (i % 3 === 2) return p.part(edge(p, LEAF_LINE), () => { p.rect(ink("#f58a2a"), x - 1, y - 1.5, 2, 1.5); p.rect(OAK[3], x - 1.5, y - 4.5, 3, 3); });
+      p.part(edge(p, LEAF_LINE), () => p.oval((px, py, a, b) => tone(i % 3 ? shades("#a45a9c") : OAK, 0.8 - a * 0.2 - b * 0.35, px, py, 0.25), x, y - 1.8, 2.8, 2));
+    });
+    put(9, () => barrel(p, 3, 9));
+  } else if (theme === "flowers") rows((x, y, i) => bush(p, x, y, BLOOM[(i * 2 + (i >> 2)) % BLOOM.length]));
+  else rows((x, y, i) => pumpkin(p, x, y, 2.4 + ((i * 7) % 4) * 0.7));
+}
+
 // -------------------------------------------------------------- buildings
 
 interface Style {
@@ -151,6 +293,11 @@ const LOG: Style = { build: "log", wall: ramp("#4a3024", "#6e4932", "#946840", "
 const LODGE: Style = { ...LOG, roof: shades("#a34e38") };
 const COTTAGE: Style = { build: "plaster", wall: ramp("#8a7159", "#b39a75", "#d8c59b", "#efe2bd", "#fdf6dc"), roof: shades("#bd5239"), door: WOOD };
 const BARN: Style = { build: "board", wall: ramp("#5a1f27", "#7f2c2b", "#a83c31", "#c5523d", "#dd7a57"), roof: shades("#6d5550"), door: ramp("#b89c79", "#dccaa2", "#f6ebcd") };
+const FISHER: Style = { build: "board", wall: ramp("#2c4a5c", "#3d6980", "#5a8ca3", "#83b2c2", "#b4d6da"), roof: shades("#7d6a5c"), door: WOOD };
+const WINTER: Style = { build: "log", wall: LOG.wall, roof: ramp("#7f97b0", "#a9bfd0", "#d3e1ea", "#f1f7fa", "#ffffff"), door: WOOD };
+const ADOBE: Style = { build: "plaster", wall: ramp("#8a5c38", "#b27d4a", "#d39f62", "#e9bf83", "#f7dba8"), roof: shades("#c26a3d"), door: WOOD };
+const CIDER: Style = { build: "plaster", wall: COTTAGE.wall, roof: shades("#7a4a8c"), door: WOOD };
+const HERBAL: Style = { build: "board", wall: ramp("#2f2a2c", "#453c38", "#5f5245", "#7d6c55", "#9c8a6a"), roof: shades("#4f7a52"), door: WOOD };
 const STONEWORK: Style = { build: "brick", wall: STONE, roof: shades("#4f6f8c"), door: WOOD };
 
 interface Home {
@@ -164,20 +311,43 @@ interface Home {
 }
 
 /** The house a worker lives in, per building level. Its door, window and chimney are derived from this. */
-const HOMES: Record<AgentKind, readonly (Home | null)[]> = {
-  claude: [
+const HOMES: Record<Land, readonly (Home | null)[]> = {
+  forest: [
     { x: -10, y: 9, w: 12, h: 8, style: LOG },
     { x: -13, y: 9, w: 14, h: 10, style: LOG, chimney: true },
     { x: -17, y: 10, w: 16, h: 11, style: LODGE, chimney: true },
   ],
-  codex: [
+  farm: [
     { x: -10, y: 8, w: 12, h: 8, style: COTTAGE, chimney: true },
     { x: -13, y: 9, w: 16, h: 10, style: BARN },
     { x: -19, y: 10, w: 16, h: 10, style: BARN },
   ],
   // a first-level miner has no house yet and sleeps in the mine
-  cursor: [null, { x: 5, y: 11, w: 12, h: 8, style: STONEWORK, chimney: true }, { x: 4, y: 17, w: 12, h: 9, style: STONEWORK, chimney: true }],
+  hills: [null, { x: 5, y: 11, w: 12, h: 8, style: STONEWORK, chimney: true }, { x: 4, y: 17, w: 12, h: 9, style: STONEWORK, chimney: true }],
+  lake: [
+    { x: -27, y: 5, w: 12, h: 8, style: FISHER },
+    { x: -29, y: 6, w: 14, h: 9, style: FISHER, chimney: true },
+    { x: -29, y: 6, w: 14, h: 10, style: FISHER, chimney: true },
+  ],
+  snow: [
+    { x: -9, y: 9, w: 12, h: 7, style: WINTER, chimney: true },
+    { x: -14, y: 10, w: 16, h: 9, style: WINTER, chimney: true },
+    { x: -18, y: 11, w: 16, h: 10, style: WINTER, chimney: true },
+  ],
+  // nomads start in a tent
+  desert: [null, { x: -12, y: 10, w: 14, h: 9, style: ADOBE }, { x: -21, y: 12, w: 14, h: 9, style: ADOBE }],
+  orchard: [
+    { x: -8, y: 8, w: 12, h: 8, style: CIDER },
+    { x: -13, y: 9, w: 16, h: 10, style: CIDER, chimney: true },
+    { x: -20, y: 11, w: 16, h: 11, style: CIDER, chimney: true },
+  ],
+  marsh: [
+    { x: -9, y: 7, w: 12, h: 8, style: HERBAL, chimney: true },
+    { x: -14, y: 8, w: 14, h: 11, style: HERBAL, chimney: true },
+    { x: -21, y: 10, w: 14, h: 11, style: HERBAL, chimney: true },
+  ],
 };
+const TENT: Pt = [-3, 9];
 const MINE: Pt = [-4, 3];
 const MILL: Pt = [12, 0];
 const MILL_HUB: Pt = [MILL[0], MILL[1] - 25];
@@ -189,8 +359,9 @@ const chimneyTop = (b: Home): Pt => [gable(b)[0] + deep(b) * 0.6, gable(b)[1] - 
 const sideWindow = (b: Home): Pt => [b.x + b.w + Math.round(deep(b) / 2), b.y - Math.round(deep(b) / 4 + b.h * 0.5)];
 
 /** The door a finished worker goes in by, and the height its snoring rises from. */
-export function bedOf(t: WorldTile): { x: number; y: number; top: number } {
-  const home = HOMES[t.agent][levelOf(t.work) - 1];
+export function bedOf(land: Land, work: number): { x: number; y: number; top: number } {
+  const home = HOMES[land][levelOf(work) - 1];
+  if (!home && land === "desert") return { x: TENT[0], y: TENT[1], top: TENT[1] - 19 };
   return home ? { x: home.x + home.w / 2, y: home.y, top: gable(home)[1] - deep(home) / 2 - 4 } : { x: MINE[0], y: MINE[1], top: MINE[1] - 17 };
 }
 
@@ -396,69 +567,92 @@ function scaffold(p: Pix): void {
   });
 }
 
-function castle(p: Pix): void {
+/** Courses of stone on a wall with its foot at y, or around a tower `half` as wide as it is thick. */
+export function masonry(p: Pix, stone: Ramp, x: number, y: number, half: number, round: number): Fill {
   const { d } = p;
-  const brick = (x: number, y: number, half: number, round: number): Fill => (px, py, u, v) => {
+  return (px, py, u, v) => {
     const across = (u - x) / half;
-    const row = Math.floor((y - v) * d / 3);
+    const row = Math.floor(((y - v) * d) / 3);
     const col = px + 200 + (row & 1) * 2;
-    const joint = d >= 1 && (Math.floor((y - v) * d) % 3 === 0 || col % 5 === 0);
-    return tone(STONE, 0.86 - (across + 0.35) * round + (joint ? -0.13 : (speck(Math.floor(col / 5), row, 2) - 0.5) * 0.14), px, py, 0.25);
+    const joint = d >= 1 && (Math.floor((y - v) * d + 300) % 3 === 0 || col % 5 === 0);
+    return tone(stone, 0.86 - (across + 0.35) * round + (joint ? -0.13 : (speck(Math.floor(col / 5), row, 2) - 0.5) * 0.14), px, py, 0.25);
   };
-  const crenels = (x: number, y: number, w: number): void => {
-    for (let i = 0; i < w; i += 4) p.rect(STONE[5], x + i, y - 2.5, Math.min(2.2, w - i), 2.5);
-  };
-  const tower = (x: number, y: number, w: number, h: number, roof: Ramp): void => {
-    p.shadow(x + 3, y, w * 0.9);
-    p.part(edge(p, LINE), () => {
-      p.rect(brick(x, y, w / 2, 0.36), x - w / 2, y - h, w, h);
-      p.rect(brick(x, y, w / 2 + 1, 0.3), x - w / 2 - 1, y - h, w + 2, 2.5);
-      p.part(d < 1 ? 0 : LINE, () =>
-        p.poly((px, py, u, v) => tone(roof, 0.66 - ((u - x) / w) * 0.62 - (d >= 1 && (Math.floor((v - y) * d) % 3 === 0) ? 0.16 : 0) + (speck(px >> 1, py) - 0.5) * 0.1, px, py, 0.25), [x - w / 2 - 2, y - h], [x, y - h - w * 1.15], [x + w / 2 + 2, y - h]),
-      );
-      p.rect(LINE, x - 1, y - h * 0.68, 2, 4.5);
-      if (d >= 1) p.rect(LIGHT, x - 0.5, y - h * 0.68 + 1.5, 1, 2);
-    });
-  };
-  const wallOf = (x: number, y: number, w: number, h: number): void =>
-    p.part(edge(p, LINE), () => {
-      p.rect(brick(0, y, w / 2, 0.12), x, y - h, w, h);
-      crenels(x, y - h, w);
-    });
-  const [slate, red] = [shades("#3f7ba0"), shades("#bd4a3c")];
-  tower(-17, -8, 9, 20, slate);
-  tower(17, -8, 9, 20, slate);
-  wallOf(-17, -6, 34, 10);
-  tower(0, -5, 15, 33, red);
-  p.part(edge(p, LINE), () => p.rect(WOOD[3], 0, -65, 1, 11));
-  if (d >= 1) for (const u of [-5, 4]) p.rect(LIGHT, u, -27, 1.5, 2.5);
-  p.shadow(4, 9, 26);
-  wallOf(-22, 8, 44, 11);
-  if (d >= 1)
-    for (const u of [-13, 10]) {
-      // banners beside the gate
-      p.rect((_x, _y, a) => red[a < u + 1 ? 3 : 2], u, -2, 3, 6);
-      p.dot(LIGHT, u + 1, 0.5);
-    }
+}
+
+export function crenels(p: Pix, stone: Ramp, x: number, y: number, w: number): void {
+  for (let i = 0; i < w; i += 4) p.rect(stone[stone.length - 1], x + i, y - 2.5, Math.min(2.2, w - i), 2.5);
+}
+
+/** A tower with a pointed roof, or with battlements when `roof` is null. */
+export function turret(p: Pix, x: number, y: number, w: number, h: number, stone: Ramp, roof: Ramp | null): void {
+  const { d } = p;
+  p.shadow(x + 3, y, w * 0.9);
   p.part(edge(p, LINE), () => {
-    p.poly((px, py, u, v) => (d >= 1 && (px % 3 === 0 || Math.floor((v + 60) * d) % 4 === 0) && v < 5 ? WOOD[1] : DARK), [-5, 8], [-5, 0], [-3, -3], [3, -3], [5, 0], [5, 8]);
+    p.rect(masonry(p, stone, x, y, w / 2, 0.36), x - w / 2, y - h, w, h);
+    p.rect(masonry(p, stone, x, y, w / 2 + 1, 0.3), x - w / 2 - 1, y - h, w + 2, 2.5);
+    if (roof)
+      p.part(d < 1 ? 0 : LINE, () =>
+        p.poly((px, py, u, v) => tone(roof, 0.66 - ((u - x) / w) * 0.62 - (d >= 1 && Math.floor((v - y) * d) % 3 === 0 ? 0.16 : 0) + (speck(px >> 1, py) - 0.5) * 0.1, px, py, 0.25), [x - w / 2 - 2, y - h], [x, y - h - w * 1.15], [x + w / 2 + 2, y - h]),
+      );
+    else crenels(p, stone, x - w / 2 - 1, y - h, w + 2);
+    p.rect(LINE, x - 1, y - h * 0.68, 2, 4.5);
+    if (d >= 1) p.rect(LIGHT, x - 0.5, y - h * 0.68 + 1.5, 1, 2);
   });
-  tower(-22, 9, 10, 19, slate);
-  tower(22, 9, 10, 19, slate);
+}
+
+function tent(p: Pix): void {
+  const [x, y] = TENT;
+  const cloth = shades("#d8b98a");
+  const stripe = shades("#c2503f");
+  p.shadow(x + 3, y, 13);
+  p.part(edge(p, LINE), () => {
+    p.poly((px, py, u) => tone(Math.floor((u + 60) / 3) % 2 ? stripe : cloth, 0.42, px, py, 0.2), [x, y - 15], [x + 9, y - 18], [x + 17, y - 4], [x + 9, y]);
+    p.poly((px, py, u) => tone(cloth, 0.72 - (u - x) * 0.02, px, py, 0.2), [x - 10, y], [x, y - 15], [x + 9, y]);
+    p.poly(DARK, [x - 3, y], [x, y - 9], [x + 3, y]);
+    p.line(WOOD[2], 0.8, [x, y - 14], [x - 1, y - 18]);
+  });
+}
+
+function pyramid(p: Pix, x: number, y: number, w: number): void {
+  const h = w * 0.72;
+  p.shadow(x + 4, y, w * 0.6);
+  p.part(edge(p, LINE), () => {
+    const block = (light: number): Fill => (px, py, _u, v) => tone(ADOBE.wall, light - (p.d >= 1 && Math.floor((y - v) * p.d) % 4 === 0 ? 0.2 : 0) + (speck(px >> 2, py >> 2) - 0.5) * 0.14, px, py, 0.2);
+    p.poly(block(0.82), [x - w / 2, y - 2], [x, y - h], [x + w * 0.14, y + 2]);
+    p.poly(block(0.42), [x + w * 0.14, y + 2], [x, y - h], [x + w / 2, y - 3]);
+    p.poly(LIGHT, [x - w * 0.07, y - h * 0.87], [x, y - h], [x + w * 0.08, y - h * 0.87]);
+  });
+}
+
+function lighthouse(p: Pix, x: number, y: number): void {
+  const red = shades("#cf4a3c");
+  p.shadow(x + 3, y, 8);
+  p.part(edge(p, LINE), () => {
+    p.poly((px, py, u, v) => tone(Math.floor((y - v) / 6) % 2 ? red : COTTAGE.wall, 0.72 - (u - x) * 0.07, px, py, 0.2), [x - 5.5, y], [x - 3.5, y - 27], [x + 3.5, y - 27], [x + 5.5, y]);
+    p.rect(IRON[1], x - 5, y - 28, 10, 1.5);
+    p.rect((_x, _y, u) => (u < x ? BRIGHT : LIGHT), x - 2.5, y - 33, 5, 5);
+    p.poly(red[2], [x - 4, y - 33], [x, y - 38], [x + 4, y - 33]);
+    p.rect(LINE, x - 1.5, y - 5, 3, 5);
+  });
 }
 
 /** Everything standing on a hex, without the parts that motion() animates. */
-export function objects(d: number, theme: Theme, stage: Stage, variant: number): Sprite {
+export function objects(d: number, theme: Land | Field, stage: Stage, variant: number): Sprite {
   const { level, site: step, busy } = stage;
   return sprite(d, `objects:${theme}:${variant}:${step}:${level}:${busy}`, BOX, (p) => {
-    if (theme === "capital") return castle(p);
-    const home = level ? HOMES[theme][level - 1] : null;
     const rand = rng(variant * 7919 + theme.length * 31);
     // back to front, so nearer things overlap farther ones
     const items: { y: number; draw: () => void }[] = [];
     const put = (y: number, draw: () => void): void => void items.push({ y, draw });
 
-    if (theme === "claude") {
+    if (isField(theme)) {
+      garden(p, theme, busy, put, rand);
+      items.sort((a, b) => a.y - b.y);
+      for (const item of items) item.draw();
+      return;
+    }
+    const home = level ? HOMES[theme][level - 1] : null;
+    if (theme === "forest") {
       const spots: Pt[] = [[-23, -9], [-12, -14], [1, -17], [13, -13], [24, -8], [-29, 1], [29, 2], [-24, 9], [25, 11], [13, 17], [-12, 18]];
       // the forest thins out as the camp grows
       const cleared = [spots.length, 9, 7, 5][level];
@@ -470,7 +664,7 @@ export function objects(d: number, theme: Theme, stage: Stage, variant: number):
       });
       if (level === 3) put(-3, () => house(p, { x: 4, y: -3, w: 12, h: 8, style: LOG }));
       if (level) put(15, () => logs(p, 11, 15, level === 1 ? 2 : 3));
-    } else if (theme === "codex") {
+    } else if (theme === "farm") {
       put(-14, () => oak(p, -26, -7, 17, 1));
       if (variant !== 1) put(-15, () => oak(p, 21, -12, 16, 2));
       if (level === 3) put(MILL[1], () => windmill(p));
@@ -479,6 +673,51 @@ export function objects(d: number, theme: Theme, stage: Stage, variant: number):
         put(16, () => fence(p, -27, 12, 2 + level));
       }
       if (level > 1) put(17, () => hay(p, 11, 17));
+    } else if (theme === "lake") {
+      put(-16, () => oak(p, -27, -8, 17, variant));
+      put(-17, () => pine(p, -14, -14, 19, 2));
+      if (variant) put(-15, () => pine(p, 3, -16, 17 + variant, 5));
+      if (level === 3) put(-6, () => lighthouse(p, 20, -6));
+      else put(-9, () => oak(p, 24, -8, 15, 3 + variant));
+      if (level) put(5, () => jetty(p, -5, 5, 1 + level));
+      if (level > 1) put(11, () => boat(p, 19, 10));
+      put(13, () => reeds(p, -4, 15, variant));
+      put(14, () => reeds(p, 28, 9, 7));
+    } else if (theme === "snow") {
+      if (variant !== 1) put(-9, () => hill(p, -15, -6, 32, 24 + variant * 3, true, 21 + variant));
+      const spots: Pt[] = [[-28, 0], [2, -16], [13, -12], [24, -7], [29, 3], [-23, 11], [17, 16]];
+      spots.slice(0, 7 - Math.floor(level / 2)).forEach(([x, y], i) => {
+        const h = 17 + rand() * 7;
+        put(y, () => pine(p, x, y, h, i, FROSTED));
+      });
+      if (level === 3) put(1, () => turret(p, 18, 1, 9, 22, STONE, WINTER.roof));
+      if (level) put(13, () => (variant === 2 ? logs(p, 8, 14, 2) : snowman(p, 12, 13)));
+    } else if (theme === "desert") {
+      if (level === 3) put(-4, () => pyramid(p, 11, -2, 36));
+      else put(-9, () => hill(p, 14, -8, 24, 10 + variant * 2, false, 31 + variant));
+      put(-7, () => cactus(p, -25, -5, 12));
+      put(10, () => cactus(p, 26, 9, 10 + variant));
+      if (variant) put(-14, () => cactus(p, -8, -14, 9));
+      put(16, () => rock(p, 13, 16, 3.4));
+      if (level === 1) put(TENT[1], () => tent(p));
+      if (level > 1) put(14, () => barrel(p, 7, 14));
+    } else if (theme === "orchard") {
+      const fruit = [ink("#e4473c"), ink("#f7a93a"), ink("#b05bd0")][variant];
+      const spots: Pt[] = [[-26, -6], [-13, -12], [0, -16], [13, -12], [26, -6], [28, 6], [-27, 6], [16, 13]];
+      spots.slice(0, level === 3 ? 7 : 8).forEach(([x, y], i) => put(y, () => oak(p, x, y, 14 + ((i * 5) % 3), i, OAK, fruit)));
+      if (level === 3) put(-1, () => house(p, { x: 3, y: -1, w: 12, h: 9, style: CIDER }));
+      if (level) for (let i = 0; i < level; i++) put(15 - i, () => barrel(p, 10 + i * 5.5, 15 - i));
+    } else if (theme === "marsh") {
+      put(-13, () => oak(p, -24, -8, 19, 1, WILLOW));
+      put(-15, () => oak(p, 6, -15, 17, 2, WILLOW));
+      put(-10, () => oak(p, 23, -9, 18 + variant, 3, WILLOW));
+      if (level === 3) put(2, () => turret(p, 15, 2, 10, 24, HERBAL.wall, shades("#7b4fa8")));
+      const cap = shades(["#c9483e", "#7b4fa8", "#d08a35"][variant]);
+      put(13, () => toadstool(p, 20, 14, 8, cap));
+      put(16, () => toadstool(p, 13, 17, 5, cap));
+      put(5, () => toadstool(p, -28, 5, 6, cap));
+      put(17, () => reeds(p, -8, 18, variant));
+      put(8, () => reeds(p, 28, 5, 4));
     } else {
       put(-9, () => hill(p, -13, -4, 36, 28 + variant * 3, variant === 2, 3 + variant));
       put(-8, () => hill(p, 15, -3, 32, 22 + variant * 2, false, 11 + variant));
@@ -502,7 +741,7 @@ export function objects(d: number, theme: Theme, stage: Stage, variant: number):
 
 const FLAG_FRAMES = 6;
 /** Triangular cloth waving from a pole at its left edge. */
-function flag(d: number, color: string, frame: number): Sprite {
+export function flag(d: number, color: string, frame: number): Sprite {
   return sprite(d, `flag:${color}:${frame}`, { left: 2, right: 15, top: 4, bottom: 12 }, (p) => {
     const c = shades(color);
     const [w, h] = [Math.round(11 * d), Math.round(7.5 * d)];
@@ -519,9 +758,7 @@ function flag(d: number, color: string, frame: number): Sprite {
   });
 }
 
-const flagAt = (t: number): number => Math.floor(t * 7) % FLAG_FRAMES;
-const CASTLE_FLAG: Pt = [1.5, -64.5];
-const GOLD = "#f2c14e";
+export const flagAt = (t: number): number => Math.floor(t * 7) % FLAG_FRAMES;
 
 /** Foot of the pole beside a finished building; its flag has the colour of the model that worked there. */
 const PENNANT: Pt = [27, 7];
@@ -536,9 +773,8 @@ const pole = (d: number): Sprite =>
   });
 
 /** The still parts that depend on the hex and not only on its kind. Around u,v, the centre of the hex. */
-export function fixtures(d: number, theme: Theme, level: Stage["level"], accent: string | null, moving: boolean, blit: Blit, u: number, v: number): void {
-  if (theme === "codex" && level === 3 && !moving) blit(blades(d, 0), u + MILL_HUB[0], v + MILL_HUB[1]);
-  if (theme === "capital" && !moving) blit(flag(d, GOLD, 0), u + CASTLE_FLAG[0], v + CASTLE_FLAG[1]);
+export function fixtures(d: number, theme: Land | Field, level: Stage["level"], accent: string | null, moving: boolean, blit: Blit, u: number, v: number): void {
+  if (theme === "farm" && level === 3 && !moving) blit(blades(d, 0), u + MILL_HUB[0], v + MILL_HUB[1]);
   if (!accent || !level) return;
   blit(pole(d), u + PENNANT[0], v + PENNANT[1]);
   if (!moving) blit(flag(d, accent, 0), u + PENNANT[0] + 1.5, v + PENNANT[1] - 25);
@@ -562,10 +798,9 @@ const glow = (d: number): Sprite =>
   });
 
 /** The few parts of a hex that move, placed every frame. `inhabited`: somebody lives in the house. */
-export function motion(d: number, theme: Theme, level: Stage["level"], inhabited: boolean, accent: string | null, t: number, blit: Blit, u: number, v: number): void {
-  if (theme === "capital") return blit(flag(d, GOLD, flagAt(t)), u + CASTLE_FLAG[0], v + CASTLE_FLAG[1]);
-  if (!level) return;
-  if (theme === "codex" && level === 3) blit(blades(d, Math.floor(t * 5) % BLADE_FRAMES), u + MILL_HUB[0], v + MILL_HUB[1]);
+export function motion(d: number, theme: Land | Field, level: Stage["level"], inhabited: boolean, accent: string | null, t: number, blit: Blit, u: number, v: number): void {
+  if (!level || isField(theme)) return;
+  if (theme === "farm" && level === 3) blit(blades(d, Math.floor(t * 5) % BLADE_FRAMES), u + MILL_HUB[0], v + MILL_HUB[1]);
   const home = HOMES[theme][level - 1];
   if (home && inhabited) {
     const [wu, wv] = sideWindow(home);

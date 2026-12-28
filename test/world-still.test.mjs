@@ -80,7 +80,9 @@ test("a still map is not redrawn, and any change shows at once", () => {
   assert.equal(map.run(1), 1);
   map.game.inspect("1,0");
   assert.equal(map.run(1), 1);
-  map.point(400, 300);
+  // the claimed hex at 1,0, whose centre is at 72,0
+  const { camera } = map.game;
+  map.point((72 - camera.x) * camera.zoom + 400, (0 - camera.y) * camera.zoom + 300);
   assert.equal(map.run(0.1), 1, "the pointer wakes a resting map right away");
   map.run(1);
   assert.equal(map.run(5), 0);

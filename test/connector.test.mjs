@@ -155,6 +155,19 @@ test("privacy: private parts of a model id stay on the PC, and a sub-agent's mod
   assert.equal(model({ hook_event_name: "sessionStart", model: "legacy-slug", model_id: "claude-opus-5" }, "cursor"), "opus-5");
 });
 
+test("a started sub-agent is reported once, by a keyed hash and never by its own id", () => {
+  const sub = (agent, extra) => mapHook(agent, hookIn(OPEN, extra), CFG)?.sub;
+  const start = { hook_event_name: "SubagentStart", agent_id: "agent-secret-7" };
+  assert.match(sub("claude", start), /^[0-9a-f]{16}$/);
+  assert.equal(sub("codex", start), sub("claude", start), "stable within a device");
+  assert.ok(!JSON.stringify(mapHook("claude", hookIn(OPEN, start), CFG)).includes("agent-secret-7"));
+  assert.ok(!("sub" in mapHook("claude", hookIn(OPEN, { hook_event_name: "SubagentStart" }), CFG)));
+  // tools that only manage sub-agents or to-do lists start nobody
+  for (const tool_name of ["Agent", "TaskCreate", "TaskUpdate", "Bash"]) assert.equal(sub("claude", { tool_name, agent_id: "a" }), undefined, tool_name);
+  assert.match(sub("cursor", { hook_event_name: "postToolUse", tool_name: "Task", tool_use_id: "call-1" }), /^[0-9a-f]{16}$/);
+  assert.equal(sub("cursor", { hook_event_name: "postToolUse", tool_name: "Shell", tool_use_id: "call-2" }), undefined);
+});
+
 test("hooks merge without touching existing ones and remove cleanly", () => {
   const mine = { type: "command", command: "my-own-hook.sh" };
   const original = { model: "x", hooks: { Stop: [{ hooks: [mine] }], PreToolUse: [{ matcher: "Bash", hooks: [mine] }] } };

@@ -4,9 +4,11 @@ import type { AgentKind, WorldSave, WorldTile } from "../../../shared/protocol";
 import { LEVELS, levelOf } from "../../../shared/world";
 import { api, el } from "../dom";
 import type { Store } from "../store";
-import { BUILDING, LAND, ROLE } from "./hex";
-import { CAPITAL_KEY, type Game } from "./game";
+import { BUILDING, LAND, ROLE, isField, landOf } from "./hex";
+import type { Castle, Game } from "./game";
 import { AGENT_COLOR, OUTFITS } from "./looks";
+
+const PROGRAM: Record<AgentKind, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
 
 const date = (ms: number): string => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -19,16 +21,31 @@ function colorLine(color: string, text: string): HTMLElement {
   return el("p", {}, swatch, text);
 }
 
-function tileLines(t: WorldTile): HTMLElement[] {
+function fieldLines(t: WorldTile, name: string): HTMLElement[] {
+  return [
+    el("h2", { textContent: name }),
+    line(t.state === "working" ? "Just sown, the task is still under way" : "Grown", "dim"),
+    colorLine(AGENT_COLOR[t.agent], `Planted by a sub-agent of ${t.name} (${t.agent})`),
+    ...(t.project ? [line(`Project: ${t.project}`)] : []),
+    line(t.pc ? `PC: ${t.pc} · ${t.owner}` : "This PC was removed", t.pc ? "" : "dim"),
+    line(`Founded ${date(t.founded)}`, "dim"),
+  ];
+}
+
+function tileLines(t: WorldTile, game: Game): HTMLElement[] {
+  const land = landOf(t, game.castleLayout);
+  if (isField(land)) return fieldLines(t, LAND[land]);
+  const rivals = game.rivalsOf(t);
   const family = modelFamily(t.model);
   const level = levelOf(t.work);
   const next = (LEVELS as readonly number[])[level]; // undefined at the top level
-  const building = BUILDING[t.agent][level - 1];
+  const building = BUILDING[land][level - 1];
   const first = t.state === "working" && !t.tasks;
   return [
-    el("h2", { textContent: first ? `${BUILDING[t.agent][0]} (under construction)` : building }),
-    line(`${LAND[t.agent]} · ${first ? "first task under way" : `level ${level}${t.state === "working" ? ", being extended" : t.pcId ? ", worker asleep inside" : ""}`}`, "dim"),
+    el("h2", { textContent: first ? `${BUILDING[land][0]} (under construction)` : building }),
+    line(`${LAND[land]} · ${first ? "first task under way" : `level ${level}${t.state === "working" ? ", being extended" : t.pcId ? ", worker asleep inside" : ""}`}`, "dim"),
     colorLine(AGENT_COLOR[t.agent], `${ROLE[t.agent]} ${t.name} (${t.agent})`),
+    ...(rivals.length ? [line(`At the front against ${rivals.map((k) => PROGRAM[k]).join(" and ")}`)] : []),
     ...(family ? [colorLine(OUTFITS[family].accent, `Model: ${modelLabel(t.model)}`)] : []),
     ...(t.project ? [line(`Project: ${t.project}`)] : []),
     line(t.pc ? `PC: ${t.pc} · ${t.owner}` : "This PC was removed", t.pc ? "" : "dim"),
@@ -37,18 +54,22 @@ function tileLines(t: WorldTile): HTMLElement[] {
   ];
 }
 
-function capitalLines(tiles: Map<string, WorldTile>, guests: number): HTMLElement[] {
-  const all = [...tiles.values()];
+/** One program's castle, or the capital all three shared on old saves. */
+function castleLines({ kind }: Castle, game: Game): HTMLElement[] {
+  const guests = game.castleGuests(kind);
+  const land = [...game.shown.values()].filter((t) => !kind || t.agent === kind);
+  const all = land.filter((t) => !t.parent);
   const kinds: AgentKind[] = ["claude", "codex", "cursor"];
   const models = MODEL_FAMILIES.map((f) => ({ f, n: all.filter((t) => modelFamily(t.model) === f).length }))
     .filter((m) => m.n)
     .map((m) => colorLine(OUTFITS[m.f].accent, `${modelLabel(m.f)}: ${count(m.n, "hex", "hexes")}`));
   return [
-    el("h2", { textContent: "Capital" }),
-    line("Every session sets out from here.", "dim"),
+    el("h2", { textContent: kind ? `${PROGRAM[kind]} castle` : "Capital" }),
+    line(kind ? `Every ${PROGRAM[kind]} session sets out from here.` : "Every session set out from here.", "dim"),
     ...(guests ? [line(`${count(guests, "worker")} without a hex asleep in the castle`)] : []),
     line(`${count(all.length, "claimed hex", "claimed hexes")} · ${count(all.reduce((n, t) => n + t.tasks, 0), "finished task")}`),
-    ...kinds.map((k) => colorLine(AGENT_COLOR[k], `${LAND[k]} (${k}): ${all.filter((t) => t.agent === k).length}`)),
+    ...(kind ? [line(`${count(land.length - all.length, "field")} planted by sub-agents`), line(`${count(all.filter((t) => game.rivalsOf(t).length).length, "hex", "hexes")} at the front`)] : []),
+    ...kinds.map((k) => colorLine(AGENT_COLOR[k], `${PROGRAM[k]}: ${count([...game.shown.values()].filter((t) => t.agent === k).length, "hex", "hexes")}`)),
     ...(models.length ? [el("h2", { textContent: "Models" }), ...models] : []),
   ];
 }
@@ -61,9 +82,10 @@ export function mountPanels(root: HTMLElement, game: Game): void {
   close.onclick = () => game.inspect(null);
   game.onInspect = (key) => {
     const tile = key ? game.shown.get(key) : undefined;
-    info.hidden = !tile && key !== CAPITAL_KEY;
-    if (tile) body.replaceChildren(...tileLines(tile));
-    else if (key === CAPITAL_KEY) body.replaceChildren(...capitalLines(game.shown, game.castleGuests));
+    const castle = game.castleAt(key);
+    info.hidden = !tile && !castle;
+    if (tile) body.replaceChildren(...tileLines(tile, game));
+    else if (castle) body.replaceChildren(...castleLines(castle, game));
   };
 
   const control = (textContent: string, label: string, onclick: () => void): HTMLElement => {
@@ -91,7 +113,7 @@ function showSave(root: HTMLElement, game: Game, save: WorldSave, tiles: WorldTi
   const back = el("button", { type: "button", textContent: "Back to live map" });
   const banner = el("div", { class: "save-banner box" }, el("span", { textContent: `Viewing save: ${save.label} (${date(save.created)})` }), back);
   back.onclick = () => game.view(null);
-  game.view(tiles);
+  game.view(tiles, save.layout);
   root.append(banner);
 }
 

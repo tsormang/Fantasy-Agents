@@ -1,15 +1,16 @@
 // Canvas, input, camera and render loop of the /world map. The scene is drawn small, one canvas pixel per art
 // pixel, and then enlarged. Sea and land are painted once into their own layer and reused until the camera or the map changes.
 // A frame that would look the same as the last one is not drawn at all, and on a still map the loop itself rests.
-import type { AgentState, WorldTile } from "../../../shared/protocol";
-import { HEX_DIRS, hashText, hexKey } from "../../../shared/world";
+import type { AgentKind, AgentState, WorldTile } from "../../../shared/protocol";
+import { CASTLES, HEX_DIRS, type Hex, LAYOUT, hashText, hexKey } from "../../../shared/world";
 import { textSprite } from "../game/pix";
 import { observeSize } from "../resize";
 import type { Store } from "../store";
 import { type Bounds, Camera, MAX_ZOOM, MIN_ZOOM, crisp, detailOf, hexAt, hexCenter } from "./camera";
 import { effectsOn } from "./effects";
+import { type Fort, type Front, battle, behind, castle, castleFlag, edgeAt, fort } from "./forts";
 import { SEA_TILE, border, foam, ground, mist, outline, sea, shallows } from "./ground";
-import { BOX, type Stage, type Theme, stageOf, variantOf } from "./hex";
+import { BOX, type Stage, type Theme, isField, landOf, stageOf, variantOf } from "./hex";
 import { AGENT_COLOR, type Look, accentOf, lookOf } from "./looks";
 import { type Blit, bedOf, fixtures, motion, objects, sleep } from "./scenery";
 import { alert, chip, ring, shadow, unit } from "./units";
@@ -23,6 +24,8 @@ interface Unit {
   goalY: number;
   speed: number;
   facing: 1 | -1;
+  /** the way it turns once it has arrived: to the building or the wall it works on */
+  face: 1 | -1;
   /** keeps units from moving in lockstep */
   phase: number;
   /** its goal is the door of its building, or of the castle: once there, it is inside and not drawn */
@@ -36,6 +39,10 @@ interface Land {
   y: number;
   key: string;
   theme: Theme;
+  /** whose land it is; null for the shared capital of old saves */
+  kind: AgentKind | null;
+  /** what its worker built where it borders on rivals */
+  forts: Fort[];
   stage: Stage;
   variant: number;
   /** colour of the model that worked here, if known */
@@ -51,7 +58,15 @@ interface Point {
   y: number;
 }
 
-export const CAPITAL_KEY = hexKey(0, 0);
+/** A castle on the shown map. `kind` is null for the shared capital of saves from before each program had its own. */
+export interface Castle extends Hex {
+  kind: AgentKind | null;
+}
+
+const KINDS = Object.keys(CASTLES) as AgentKind[];
+const castlesOf = (layout: number): Map<string, Castle> =>
+  new Map((layout < 2 ? [{ q: 0, r: 0, kind: null }] : KINDS.map((kind) => ({ ...CASTLES[kind], kind }))).map((c) => [hexKey(c.q, c.r), c]));
+const LIVE_CASTLES = castlesOf(LAYOUT);
 
 const FRAME_MS = 1000 / 30;
 /** How often a map at rest is looked at, for changes that do not wake it. */
@@ -59,6 +74,9 @@ const REST_MS = 500;
 const CLICK_SLOP = 5;
 /** Where a unit stands on its hex: in front of the building, to the left. */
 const POST = { x: -17, y: 14 };
+/** Tool calls a worker at the front spends on its building before it turns to the wall, and the other way round. */
+const SHIFT = 4;
+/** These are around the castle of the worker's own program. */
 const GATE = { x: 0, y: 14 };
 /** Resting workers without a hex go in here, and their z's rise beside the keep. */
 const CASTLE_DOOR = { x: 0, y: 8 };
@@ -115,7 +133,11 @@ export class Game {
   /** agent id -> its hex on the live map */
   private homes = new Map<string, WorldTile>();
   /** resting workers without a hex, who sleep in the castle */
-  private guests = 0;
+  private guests: Record<AgentKind, number> = { claude: 0, codex: 0, cursor: 0 };
+  private castles = LIVE_CASTLES;
+  private fronts: Front[] = [];
+  /** the fronts on screen where shots fly; empty when effects are off */
+  private fighting: Front[] = [];
   private lands: Land[] = [];
   /** the lands on screen whose details move; empty when effects are off */
   private moving: Land[] = [];
@@ -173,10 +195,24 @@ export class Game {
     return this.saved ?? this.store.tiles;
   }
 
-  /** How many sleep in the castle; saved maps do not record it. */
-  get castleGuests(): number {
-    return this.saved ? 0 : this.guests;
+  castleAt(key: string | null): Castle | undefined {
+    return key ? this.castles.get(key) : undefined;
   }
+
+  /** How many sleep in a castle; saved maps do not record it. */
+  castleGuests(kind: AgentKind | null): number {
+    return this.saved || !kind ? 0 : this.guests[kind];
+  }
+
+  /** The rivals a hex borders on. */
+  rivalsOf(tile: WorldTile): AgentKind[] {
+    if (this.castleLayout < 2) return [];
+    const around = HEX_DIRS.map(([dq, dr]) => this.shown.get(hexKey(tile.q + dq, tile.r + dr))?.agent);
+    return KINDS.filter((k) => k !== tile.agent && around.includes(k));
+  }
+
+  /** Castle layout of the map on screen. */
+  castleLayout = LAYOUT;
 
   /** Called by the roster. */
   select(id: string | null): void {
@@ -184,7 +220,7 @@ export class Game {
     this.selectedUnit = id;
     const unit = id ? this.units.get(id) : undefined;
     const home = id ? this.homes.get(id) : undefined;
-    this.inspect(home ? hexKey(home.q, home.r) : unit?.toBed ? CAPITAL_KEY : null);
+    this.inspect(home ? hexKey(home.q, home.r) : unit?.toBed ? this.castleKey(unit.agent.agent) : null);
     if (home) {
       const c = hexCenter(home.q, home.r);
       this.camera.centerOn(c.x, c.y);
@@ -199,12 +235,18 @@ export class Game {
   }
 
   /** Show a saved map, or go back to the live one with null. */
-  view(tiles: WorldTile[] | null): void {
-    this.show(tiles);
+  view(tiles: WorldTile[] | null, layout = LAYOUT): void {
+    this.show(tiles, layout);
     this.onSelect(null);
   }
 
-  private show(tiles: WorldTile[] | null): void {
+  private castleKey(kind: AgentKind): string {
+    return hexKey(CASTLES[kind].q, CASTLES[kind].r);
+  }
+
+  private show(tiles: WorldTile[] | null, layout = LAYOUT): void {
+    this.castleLayout = layout;
+    this.castles = layout === LAYOUT ? LIVE_CASTLES : castlesOf(layout);
     this.saved = tiles && new Map(tiles.map((t) => [hexKey(t.q, t.r), t]));
     this.selectedUnit = null;
     this.camera.auto = true;
@@ -234,18 +276,18 @@ export class Game {
     this.wake();
     if (this.version !== store.tilesVersion) {
       this.version = store.tilesVersion;
-      this.homes = new Map([...store.tiles.values()].map((t) => [t.agentId, t]));
+      this.homes = new Map([...store.tiles.values()].filter((t) => !t.parent).map((t) => [t.agentId, t]));
       if (!this.saved) this.rebuild();
-      if (this.selectedHex) this.inspect(this.selectedHex === CAPITAL_KEY || this.shown.has(this.selectedHex) ? this.selectedHex : null);
+      if (this.selectedHex) this.inspect(this.castles.has(this.selectedHex) || this.shown.has(this.selectedHex) ? this.selectedHex : null);
     }
     for (const a of store.agents.values()) {
       const home = this.homes.get(a.id);
       const toBed = a.status === "idle" && (!home || home.state === "settled");
-      const goal = home ? (toBed ? this.door(home) : this.post(home)) : toBed ? CASTLE_DOOR : this.camp(a.id);
+      const goal = home ? (toBed ? this.door(home) : this.post(home)) : this.byCastle(a.agent, toBed ? CASTLE_DOOR : this.camp(a.id));
       let u = this.units.get(a.id);
       if (!u) {
-        const start = this.placed && home && a.status !== "idle" ? GATE : goal;
-        u = { agent: a, look: lookOf(a.model, a.id), x: start.x, y: start.y, goalX: start.x, goalY: start.y, speed: 0, facing: 1, phase: hashText(a.id) % 100, toBed, gone: false };
+        const start = this.placed && home && a.status !== "idle" ? this.byCastle(a.agent, GATE) : goal;
+        u = { agent: a, look: lookOf(a.model, a.id), x: start.x, y: start.y, goalX: start.x, goalY: start.y, speed: 0, facing: 1, face: 1, phase: hashText(a.id) % 100, toBed, gone: false };
         this.units.set(a.id, u);
       }
       if (u.agent.model !== a.model) u.look = lookOf(a.model, a.id);
@@ -267,21 +309,21 @@ export class Game {
     }
     if (this.selectedUnit && !store.agents.has(this.selectedUnit)) this.selectedUnit = null;
     this.placed = true;
-    const guests = this.countGuests();
-    if (guests !== this.guests) {
-      this.guests = guests;
-      if (this.selectedHex === CAPITAL_KEY) this.inspect(CAPITAL_KEY);
-    }
+    const before = this.guests;
+    this.guests = { claude: 0, codex: 0, cursor: 0 };
+    for (const a of store.agents.values()) if (a.status === "idle" && !this.homes.has(a.id)) this.guests[a.agent]++;
+    const kind = this.castleAt(this.selectedHex)?.kind;
+    if (kind && this.guests[kind] !== before[kind]) this.inspect(this.selectedHex);
   }
 
-  private countGuests(): number {
-    let n = 0;
-    for (const a of this.store.agents.values()) if (a.status === "idle" && !this.homes.has(a.id)) n++;
-    return n;
+  private byCastle(kind: AgentKind, p: Point): Point {
+    const c = hexCenter(CASTLES[kind].q, CASTLES[kind].r);
+    return { x: c.x + p.x, y: c.y + p.y };
   }
 
-  private send(u: Unit, goal: Point, toBed: boolean): void {
+  private send(u: Unit, goal: Point & { face?: 1 | -1 }, toBed: boolean): void {
     u.toBed = toBed;
+    u.face = goal.face ?? 1;
     if (u.goalX === goal.x && u.goalY === goal.y) return;
     u.goalX = goal.x;
     u.goalY = goal.y;
@@ -292,12 +334,29 @@ export class Game {
   /** Where a finished worker goes in to sleep. */
   private door(t: WorldTile): Point {
     const c = hexCenter(t.q, t.r);
-    const bed = bedOf(t);
+    const land = landOf(t, LAYOUT);
+    const bed = isField(land) ? POST : bedOf(land, t.work);
     return { x: c.x + bed.x, y: c.y + bed.y };
   }
 
-  private post(t: WorldTile): Point {
+  /** The live rivals' hexes around a live one, as directions. */
+  private rivalDirs(t: WorldTile, tiles: Map<string, WorldTile>): number[] {
+    return HEX_DIRS.map((_, i) => i).filter((i) => {
+      const other = tiles.get(hexKey(t.q + HEX_DIRS[i][0], t.r + HEX_DIRS[i][1]));
+      return !!other && other.agent !== t.agent;
+    });
+  }
+
+  /** Where a worker works: at its building, and at the front in turns at each of its walls. */
+  private post(t: WorldTile): Point & { face?: 1 | -1 } {
     const c = hexCenter(t.q, t.r);
+    const shift = Math.floor(t.work / SHIFT);
+    const dirs = shift % 2 ? this.rivalDirs(t, this.store.tiles) : [];
+    if (dirs.length) {
+      const dir = dirs[(shift >> 1) % dirs.length];
+      const [x, y] = edgeAt(dir, 0.56);
+      return { x: c.x + x, y: c.y + y + 3, face: x < 0 ? -1 : 1 };
+    }
     return { x: c.x + POST.x, y: c.y + POST.y };
   }
 
@@ -311,7 +370,8 @@ export class Game {
   private rebuild(): void {
     const tiles = this.shown;
     this.dirty = true;
-    this.lands = [{ x: 0, y: 0, key: CAPITAL_KEY, theme: "capital", stage: NO_STAGE, variant: 0, accent: null, inhabited: false, sleeper: null }];
+    this.lands = [];
+    this.fronts = [];
     this.fog = [];
     this.borders = [];
     const fogKeys = new Set<string>();
@@ -326,7 +386,7 @@ export class Game {
       HEX_DIRS.forEach(([dq, dr], i) => {
         const key = hexKey(q + dq, r + dr);
         const other = tiles.get(key);
-        if (!other && key !== CAPITAL_KEY && !fogKeys.has(key)) {
+        if (!other && !this.castles.has(key) && !fogKeys.has(key)) {
           fogKeys.add(key);
           this.fog.push(hexCenter(q + dq, r + dr));
         }
@@ -334,15 +394,29 @@ export class Game {
         this.borders.push({ ...c, dir: i, color });
       });
     };
-    visit(0, 0, null);
+    for (const [key, { q, r, kind }] of this.castles) {
+      visit(q, r, null);
+      this.lands.push({ ...hexCenter(q, r), key, theme: "castle", kind, forts: [], stage: NO_STAGE, variant: 0, accent: null, inhabited: false, sleeper: null });
+    }
     for (const t of tiles.values()) {
       visit(t.q, t.r, t);
       const c = hexCenter(t.q, t.r);
       const key = hexKey(t.q, t.r);
-      const bed = bedOf(t);
+      const theme = landOf(t, this.castleLayout);
+      const stage = stageOf(t);
+      const bed = isField(theme) ? null : bedOf(theme, t.work);
+      const forts: Fort[] = [];
+      for (const dir of this.castleLayout < 2 ? [] : this.rivalDirs(t, tiles)) {
+        const tier = stage.level > 1 ? 2 : stage.level ? 1 : 0;
+        forts.push({ dir, tier, part: !bed ? "fence" : hashText(`fort:${key}:${dir}`) % 5 < 3 ? "tower" : "wall" });
+        const other = tiles.get(hexKey(t.q + HEX_DIRS[dir][0], t.r + HEX_DIRS[dir][1]))!;
+        if (dir > 2) continue; // the rival sees the same front from its side
+        const armed = (w: WorldTile): AgentKind | null => (!w.parent && stageOf(w).level ? w.agent : null);
+        this.fronts.push({ ...c, dir, a: armed(t), b: armed(other), phase: hashText(`${key}:${dir}`) % 60 / 10 });
+      }
       // nobody lives in the buildings of a removed PC
-      const sleeper = t.state === "settled" && t.pcId ? { id: t.agentId, x: c.x + bed.x, y: c.y + bed.top, phase: hashText(key) % 100 } : null;
-      this.lands.push({ x: c.x, y: c.y, key, theme: t.agent, stage: stageOf(t), variant: variantOf(t.q, t.r), accent: accentOf(t.model), inhabited: !!t.pcId, sleeper });
+      const sleeper = bed && t.state === "settled" && t.pcId ? { id: t.agentId, x: c.x + bed.x, y: c.y + bed.top, phase: hashText(key) % 100 } : null;
+      this.lands.push({ x: c.x, y: c.y, key, theme, kind: t.agent, forts, stage, variant: variantOf(t.q, t.r), accent: accentOf(t.model), inhabited: !!t.pcId, sleeper });
     }
     this.lands.sort((p, q) => p.y - q.y || p.x - q.x);
     // room for the ring of unexplored hexes, and for the bars at the top and bottom of the screen
@@ -437,8 +511,9 @@ export class Game {
     const hex = hexAt(w.x, w.y);
     const under = hexKey(hex.q, hex.r);
     const home = hit && this.homes.get(hit.agent.id);
-    const key = home ? hexKey(home.q, home.r) : hit ? null : under === CAPITAL_KEY || this.shown.has(under) ? under : null;
-    const owner = key ? this.shown.get(key)?.agentId : undefined;
+    const key = home ? hexKey(home.q, home.r) : hit ? null : this.castles.has(under) || this.shown.has(under) ? under : null;
+    const tile = key ? this.shown.get(key) : undefined;
+    const owner = tile?.parent ?? tile?.agentId;
     const unit = hit?.agent.id ?? (!this.saved && owner && this.store.agents.has(owner) ? owner : null);
     this.selectedUnit = unit;
     this.inspect(key);
@@ -512,12 +587,15 @@ export class Game {
 
   private walk(u: Unit, dt: number): void {
     const left = Math.hypot(u.goalX - u.x, u.goalY - u.y);
-    if (!left) return;
+    if (!left) {
+      u.facing = u.face;
+      return;
+    }
     const step = u.speed * dt;
     if (step >= left) {
       u.x = u.goalX;
       u.y = u.goalY;
-      u.facing = 1; // towards the building
+      u.facing = u.face;
       return;
     }
     u.facing = u.goalX >= u.x ? 1 : -1;
@@ -567,15 +645,24 @@ export class Game {
     const lands = this.lands.filter(visible);
     const moving = this.effects && this.camera.zoom >= MOTION_ZOOM && lands.length <= MOTION_MAX;
     this.moving = moving ? lands : [];
+    this.fighting = moving ? this.fronts.filter(visible) : [];
 
     for (const f of this.fog) if (visible(f)) blit(mist(d, Math.abs(Math.round(f.x + f.y)) % 3), f.x, f.y);
     for (const l of lands) blit(shallows(d), l.x, l.y);
     for (const l of lands) blit(foam(d), l.x, l.y);
-    for (const l of lands) blit(ground(d, l.theme, l.variant), l.x, l.y);
+    for (const l of lands) blit(ground(d, l.theme, l.variant, l.stage.busy), l.x, l.y);
     const borders = this.borders.filter(visible);
     for (const under of [true, false]) for (const b of borders) blit(border(d, b.color, b.dir, under), b.x, b.y);
     for (const l of lands) {
+      if (l.theme === "castle") {
+        blit(castle(d, l.kind), l.x, l.y);
+        if (!moving) castleFlag(d, l.kind, null, blit, l.x, l.y);
+        continue;
+      }
+      const wall = (f: Fort): void => void (l.kind && blit(fort(d, f, l.kind), l.x, l.y));
+      l.forts.filter(behind).forEach(wall);
       blit(objects(d, l.theme, l.stage, l.variant), l.x, l.y);
+      l.forts.filter((f) => !behind(f)).forEach(wall);
       fixtures(d, l.theme, l.stage.level, l.accent, moving, blit, l.x, l.y);
     }
   }
@@ -595,19 +682,24 @@ export class Game {
     const blit: Blit = (s, u, v, alpha = 1) => void plan.push(s.c, Math.round(u * d) + s.x - x, Math.round(v * d) + s.y - y, Math.round(alpha * 16) / 16);
 
     // each place keeps its own time, so flags and smoke are not in lockstep
-    for (const l of this.moving) motion(d, l.theme, l.stage.level, l.inhabited, l.accent, this.t + Math.abs(l.x * 0.37 + l.y * 0.71), blit, l.x, l.y);
+    for (const l of this.moving) {
+      const t = this.t + Math.abs(l.x * 0.37 + l.y * 0.71);
+      if (l.theme === "castle") castleFlag(d, l.kind, t, blit, l.x, l.y);
+      else motion(d, l.theme, l.stage.level, l.inhabited, l.accent, t, blit, l.x, l.y);
+    }
 
     if (this.hover && !this.pointers.size) {
       const at = this.camera.toWorld(this.hover.x, this.hover.y);
       const hex = hexAt(at.x, at.y);
       const key = hexKey(hex.q, hex.r);
-      if (key === CAPITAL_KEY || this.shown.has(key)) this.frameHex(blit, key, "#f4f6ea", 0.7);
+      if (this.castles.has(key) || this.shown.has(key)) this.frameHex(blit, key, "#f4f6ea", 0.7);
     }
     if (this.selectedHex) this.frameHex(blit, this.selectedHex, "#ffe27a", 1);
 
     const units = this.saved ? [] : [...this.units.values()].sort((a, b) => a.y - b.y);
     if (!this.saved) this.drawSleepers(blit);
     for (const u of units) if (!inside(u)) this.drawWorker(blit, u);
+    for (const f of this.fighting) battle(d, f, this.t, blit);
     const names = this.names(units);
 
     if (!force && same(plan, this.shownPlan) && same(names, this.shownNames)) return false;
@@ -663,7 +755,11 @@ export class Game {
     const { camera } = this;
     const { d } = this.grid;
     if (camera.zoom < SLEEP_ZOOM) return;
-    if ([...this.units.values()].some((u) => inside(u) && !this.homes.has(u.agent.id))) sleep(d, this.drift(), blit, CASTLE_SLEEP.x, CASTLE_SLEEP.y);
+    for (const kind of KINDS) {
+      if (![...this.units.values()].some((u) => u.agent.agent === kind && inside(u) && !this.homes.has(u.agent.id))) continue;
+      const p = this.byCastle(kind, CASTLE_SLEEP);
+      sleep(d, this.drift(), blit, p.x, p.y);
+    }
     const min = camera.toWorld(0, 0);
     const max = camera.toWorld(camera.width, camera.height);
     for (const { sleeper: s } of this.lands) {

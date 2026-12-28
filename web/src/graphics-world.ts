@@ -5,7 +5,7 @@ import { el } from "./dom";
 import { Hud, type Appearance } from "./hud";
 import type { Store } from "./store";
 import { Game } from "./world/game";
-import { LAND, ROLE } from "./world/hex";
+import { ROLE } from "./world/hex";
 import { AGENT_COLOR, lookOf } from "./world/looks";
 import { mountPanels, savesModal } from "./world/panels";
 import { portrait } from "./world/units";
@@ -27,7 +27,7 @@ const appearance: Appearance = {
     if (a.status === "idle") return "Resting";
     if (a.status === "waiting") return "Awaits your word";
     if (a.status === "stale") return "Lost in the fog";
-    return `${DOING[a.activity ?? "think"] ?? "Working"} (${LAND[a.agent].toLowerCase()})`;
+    return DOING[a.activity ?? "think"] ?? "Working";
   },
   stats: (busy, resting) => `${busy} working / ${resting} resting`,
   kills: (n) => `${n} tool ${n === 1 ? "call" : "calls"}`,

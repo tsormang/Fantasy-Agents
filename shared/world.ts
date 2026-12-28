@@ -1,5 +1,6 @@
-// Rules of the /world map shared by the Worker, the client and the demo: hex maths, where new land is claimed
-// and how buildings grow. Axial coordinates (q, r), pointy-top hexes; the capital is always 0,0.
+// Rules of the /world map shared by the Worker, the client and the demo: hex maths, where the castles stand, where new
+// land is claimed and how buildings grow. Axial coordinates (q, r), pointy-top hexes; 0,0 is the middle of the map.
+import type { AgentKind } from "./protocol";
 
 export interface Hex {
   q: number;
@@ -8,7 +9,7 @@ export interface Hex {
 
 export interface PlacedTile extends Hex {
   pcId: string;
-  agent: string;
+  agent: AgentKind;
   settled: boolean;
 }
 
@@ -40,7 +41,14 @@ export function hashText(s: string): number {
   return h >>> 0;
 }
 
-const CAPITAL: Hex = { q: 0, r: 0 };
+const MIDDLE: Hex = { q: 0, r: 0 };
+
+/** Every AI program sets out from its own castle. They stand 5 hexes from each other and 3 from the middle. */
+export const CASTLES: Readonly<Record<AgentKind, Hex>> = { claude: { q: -2, r: -1 }, codex: { q: 3, r: -2 }, cursor: { q: -1, r: 3 } };
+const CASTLE_LIST = Object.entries(CASTLES) as [AgentKind, Hex][];
+
+/** Goes up when the castles move. Hexes placed under an older layout do not fit around the current castles. */
+export const LAYOUT = 2;
 
 /** Keep only the items with the lowest cost. */
 function cheapest<T>(items: T[], cost: (item: T) => number): T[] {
@@ -62,46 +70,58 @@ const nearest = (h: Hex, list: readonly Hex[]): number => {
   return d;
 };
 
-/** Free hexes touching land that will stay. Unfinished claims count only when nothing else is left. */
-function frontier(tiles: readonly PlacedTile[]): Hex[] {
-  const taken = new Set([hexKey(0, 0), ...tiles.map((t) => hexKey(t.q, t.r))]);
+/**
+ * Free hexes where `agent` can claim land: beside land of its own that will stay, else beside unfinished claims, else
+ * (when rivals have closed it in) the nearest free ones. The hexes around a castle are kept for its own side.
+ */
+function frontier(tiles: readonly PlacedTile[], agent: AgentKind): Hex[] {
+  const taken = new Set([...Object.values(CASTLES), ...tiles].map((t) => hexKey(t.q, t.r)));
   const around = (anchors: readonly Hex[]): Hex[] => {
     const free = new Map<string, Hex>();
     for (const a of anchors)
       for (const [dq, dr] of HEX_DIRS) {
         const h = { q: a.q + dq, r: a.r + dr };
         const key = hexKey(h.q, h.r);
-        if (!taken.has(key)) free.set(key, h);
+        if (!taken.has(key) && !CASTLE_LIST.some(([kind, c]) => kind !== agent && hexDistance(h, c) === 1)) free.set(key, h);
       }
     return [...free.values()];
   };
-  const lasting = around([CAPITAL, ...tiles.filter((t) => t.settled)]);
-  return lasting.length ? lasting : around([CAPITAL, ...tiles]);
+  const own = tiles.filter((t) => t.agent === agent);
+  const lasting = around([CASTLES[agent], ...own.filter((t) => t.settled)]);
+  if (lasting.length) return lasting;
+  const any = around([CASTLES[agent], ...own]);
+  return any.length ? any : cheapest(around([...Object.values(CASTLES), ...tiles]), (h) => nearest(h, [CASTLES[agent], ...own]));
 }
 
+const keysOf = (tiles: readonly PlacedTile[]): Set<string> => new Set(tiles.map((t) => hexKey(t.q, t.r)));
+/** How many of the six neighbours of a hex are in `keys`. */
+const beside = (h: Hex, keys: Set<string>): number => HEX_DIRS.filter(([dq, dr]) => keys.has(hexKey(h.q + dq, h.r + dr))).length;
+
+/** 0 to 1, always the same for one hex and salt. */
+const chance = (salt: string, h: Hex): number => (hashText(`${salt}:${h.q},${h.r}`) % 1000) / 1000;
+
 /**
- * Pick the hex a new session works on. Each PC grows one territory out of the capital; inside it, land prefers
- * to sit beside the same agent type. A PC with no free hex next to its land takes the nearest free one.
+ * Pick the hex a new session works on. Each AI program grows one territory out of its castle, a little faster towards
+ * the middle, where it meets its rivals. Chance keeps the coast uneven, and land of one PC tends to stay together.
  */
-export function placeTile(tiles: readonly PlacedTile[], pcId: string, agent: string): Hex {
-  const free = frontier(tiles);
-  const own = tiles.filter((t) => t.pcId === pcId);
-  let pool: Hex[];
-  if (own.length) {
-    pool = cheapest(free, (h) => nearest(h, own));
-  } else {
-    // A newcomer starts as close to the capital, and then as far from everyone else, as it can.
-    pool = cheapest(free, (h) => hexDistance(h, CAPITAL));
-    pool = cheapest(pool, (h) => -nearest(h, tiles));
-  }
-  const score = (h: Hex): number => {
-    const kin = own.filter((t) => hexDistance(h, t) === 1);
-    const same = kin.filter((t) => t.agent === agent).length;
-    return Math.min(same, 2) * 2 + Math.min(kin.length, 3) - hexDistance(h, CAPITAL) * 1.5;
+export function placeTile(tiles: readonly PlacedTile[], pcId: string, agent: AgentKind): Hex {
+  const own = keysOf(tiles.filter((t) => t.agent === agent && t.pcId === pcId));
+  const cost = (h: Hex): number => {
+    const kin = beside(h, own);
+    return hexDistance(h, CASTLES[agent]) + hexDistance(h, MIDDLE) * 0.6 + chance(agent, h) * 1.5 - Math.min(kin, 2) * 0.4;
   };
-  pool = cheapest(pool, (h) => -score(h));
-  return cheapest(pool, (h) => hashText(`${pcId}:${h.q},${h.r}`))[0];
+  return cheapest(frontier(tiles, agent), cost)[0];
 }
+
+/** Pick the hex for the field of a sub-agent: as near its session's hex as possible, and behind it rather than at the front. */
+export function placeField(tiles: readonly PlacedTile[], agent: AgentKind, parent: Hex): Hex {
+  const rivals = keysOf(tiles.filter((t) => t.agent !== agent));
+  const here: PlacedTile = { ...parent, pcId: "", agent, settled: true };
+  return cheapest(frontier([...tiles, here], agent), (h) => hexDistance(h, parent) * 10 + beside(h, rivals) * 2 + hexDistance(h, MIDDLE) * 0.3 + chance("field", h))[0];
+}
+
+/** Fields one session can have; sub-agents beyond that leave no new land. */
+export const MAX_FIELDS = 6;
 
 /** Tool calls needed for building levels 1, 2 and 3. */
 export const LEVELS = [1, 25, 100] as const;
