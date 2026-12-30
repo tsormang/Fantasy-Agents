@@ -1,13 +1,12 @@
 // Separate chunk: the hex world map, drawn entirely in code.
 import { modelLabel } from "../../shared/models";
 import type { AgentState } from "../../shared/protocol";
-import { el } from "./dom";
 import { Hud, type Appearance } from "./hud";
 import type { Store } from "./store";
 import { Game } from "./world/game";
 import { ROLE } from "./world/hex";
 import { AGENT_COLOR, lookOf } from "./world/looks";
-import { mountPanels, savesModal } from "./world/panels";
+import { mountPanels } from "./world/panels";
 import { portrait } from "./world/units";
 
 const DOING: Record<string, string> = {
@@ -40,11 +39,5 @@ export function loadSkins(): void {
 export function mount(root: HTMLElement, store: Store, actions: HTMLElement[]): void {
   const game = new Game(root, store);
   mountPanels(root, store, game);
-  if (store.saves !== "none") {
-    const saves = el("button", { class: "quiet", type: "button", textContent: "Saved maps" });
-    saves.setAttribute("aria-haspopup", "dialog");
-    saves.onclick = () => savesModal(root, store, game);
-    actions.push(saves);
-  }
   new Hud(root, store, game, appearance, actions);
 }

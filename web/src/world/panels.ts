@@ -93,11 +93,16 @@ export function mountPanels(root: HTMLElement, store: Store, game: Game): void {
     b.setAttribute("aria-label", label);
     return b;
   };
-  const clear: HTMLButtonElement[] = [];
+  const extra: HTMLButtonElement[] = [];
+  if (store.saves !== "none") {
+    const saves = control("Saved maps", "Browse saved maps", () => savesModal(root, store, game));
+    saves.setAttribute("aria-haspopup", "dialog");
+    extra.push(saves);
+  }
   if (store.saves === "manage") {
-    const btn = control("Clear map", "Clear the live map and start a new one", () => clearMapModal(root, store, game));
-    btn.setAttribute("aria-haspopup", "dialog");
-    clear.push(btn);
+    const clear = control("Clear map", "Clear the live map and start a new one", () => clearMapModal(root, store, game));
+    clear.setAttribute("aria-haspopup", "dialog");
+    extra.push(clear);
   }
   const controls = el(
     "div",
@@ -106,7 +111,7 @@ export function mountPanels(root: HTMLElement, store: Store, game: Game): void {
     control("Fit", "Show the whole map", () => game.fitAll()),
     control("+", "Zoom in", () => game.zoom(1.25)),
     control("Redraw", "Redraw the map", () => game.redraw()),
-    ...clear,
+    ...extra,
   );
   root.append(info, controls);
 

@@ -775,14 +775,18 @@ canvas.world-field {
 }
 .map-controls {
   position: absolute;
-  bottom: 12px;
-  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
+  bottom: 9px;
+  bottom: calc(9px + env(safe-area-inset-bottom, 0px));
+  left: 8px;
+  right: 8px;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  text-align: center;
+  pointer-events: none;
 }
-.map-controls button + button {
-  margin-left: 6px;
+.map-controls button {
+  margin: 3px;
+  pointer-events: auto;
 }
 .save-banner {
   position: absolute;
