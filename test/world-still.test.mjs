@@ -78,6 +78,10 @@ test("a still map is not redrawn, and any change shows at once", () => {
   assert.ok(map.wakeups() <= 21, `${map.wakeups()} wake-ups in 10 seconds`);
   map.game.zoom(1.25);
   assert.equal(map.run(1), 1);
+  map.game.fitAll();
+  assert.equal(map.run(1), 1, "fit jumps in one frame with no glide transition");
+  map.game.redraw();
+  assert.equal(map.run(1), 1, "redraw repaints a resting map from scratch");
   map.game.inspect("1,0");
   assert.equal(map.run(1), 1);
   // the claimed hex at 1,0, whose centre is at 72,0

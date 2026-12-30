@@ -237,6 +237,10 @@ const SHADE = ink("#14202c", 0.36);
 
 const baked = new Map<string, Sprite>();
 
+export function clearSprites(): void {
+  baked.clear();
+}
+
 /** The drawing called `key` at `d` art pixels per unit, made on first use. */
 export function sprite(d: number, key: string, box: Box, draw: (p: Pix) => void): Sprite {
   const id = `${d}|${key}`;

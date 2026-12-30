@@ -39,7 +39,7 @@ export function loadSkins(): void {
 
 export function mount(root: HTMLElement, store: Store, actions: HTMLElement[]): void {
   const game = new Game(root, store);
-  mountPanels(root, game);
+  mountPanels(root, store, game);
   if (store.saves !== "none") {
     const saves = el("button", { class: "quiet", type: "button", textContent: "Saved maps" });
     saves.setAttribute("aria-haspopup", "dialog");

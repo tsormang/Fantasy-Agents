@@ -65,6 +65,10 @@ export const textWidth = (s: string): number => Math.max(0, s.length * 4 - 1);
 
 const textCache = new Map<string, Sprite>();
 
+export function clearTextSprites(): void {
+  textCache.clear();
+}
+
 /** Returns a cached sprite of the text with a 1px dark outline (so it reads on any terrain). */
 export function textSprite(text: string, color: string, outline = "#1b1622"): Sprite {
   const key = `${color}|${outline}|${text}`;

@@ -74,7 +74,7 @@ function castleLines({ kind }: Castle, game: Game): HTMLElement[] {
   ];
 }
 
-export function mountPanels(root: HTMLElement, game: Game): void {
+export function mountPanels(root: HTMLElement, store: Store, game: Game): void {
   // Details of the clicked hex. Only `body` is replaced, so the close button keeps keyboard focus.
   const body = el("div");
   const close = el("button", { type: "button", class: "quiet", textContent: "Close" });
@@ -88,17 +88,25 @@ export function mountPanels(root: HTMLElement, game: Game): void {
     else if (castle) body.replaceChildren(...castleLines(castle, game));
   };
 
-  const control = (textContent: string, label: string, onclick: () => void): HTMLElement => {
+  const control = (textContent: string, label: string, onclick: () => void): HTMLButtonElement => {
     const b = el("button", { type: "button", class: "quiet", textContent, title: label, onclick });
     b.setAttribute("aria-label", label);
     return b;
   };
+  const clear: HTMLButtonElement[] = [];
+  if (store.saves === "manage") {
+    const btn = control("Clear map", "Clear the live map and start a new one", () => clearMapModal(root, store, game));
+    btn.setAttribute("aria-haspopup", "dialog");
+    clear.push(btn);
+  }
   const controls = el(
     "div",
     { class: "map-controls" },
     control("-", "Zoom out", () => game.zoom(0.8)),
     control("Fit", "Show the whole map", () => game.fitAll()),
     control("+", "Zoom in", () => game.zoom(1.25)),
+    control("Redraw", "Redraw the map", () => game.redraw()),
+    ...clear,
   );
   root.append(info, controls);
 
@@ -106,6 +114,69 @@ export function mountPanels(root: HTMLElement, game: Game): void {
   game.onView = (saved) => {
     if (!saved) root.querySelector(".save-banner")?.remove();
   };
+}
+
+function clearMapModal(root: HTMLElement, store: Store, game: Game): void {
+  if (root.querySelector(".clear-map-modal")) return;
+  const previousFocus = document.activeElement as HTMLElement | null;
+  const keep = el("input", { type: "checkbox", checked: true });
+  const label = el("input", { placeholder: "Save name (optional)", maxLength: 40 });
+  label.setAttribute("aria-label", "Name of the saved copy");
+  const labelRow = el("p", {}, label);
+  keep.onchange = () => {
+    labelRow.hidden = !keep.checked;
+  };
+  const status = el("p", { class: "err" });
+  status.setAttribute("role", "status");
+  const confirm = el("button", { type: "button", class: "danger", textContent: "Clear map" });
+  const cancel = el("button", { type: "button", class: "quiet", textContent: "Cancel" });
+  const panel = el(
+    "div",
+    { class: "box" },
+    el("h1", { id: "clear-map-title", textContent: "Start a new map" }),
+    el("p", { textContent: "Clear every claimed hex on the live map and start fresh around the three castles. Existing saved maps are kept." }),
+    el("label", { class: "enemy-choice" }, keep, el("span", { textContent: "Save a copy in Saved maps first" })),
+    labelRow,
+    status,
+    el("div", { class: "row" }, confirm, cancel),
+  );
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-labelledby", "clear-map-title");
+  const modal = el("div", { class: "modal clear-map-modal" }, panel);
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape" && !confirm.disabled) dismiss();
+  };
+  function dismiss(): void {
+    document.removeEventListener("keydown", onKey);
+    modal.remove();
+    previousFocus?.focus();
+  }
+  cancel.onclick = dismiss;
+  modal.onclick = (e) => {
+    if (e.target === modal && !confirm.disabled) dismiss();
+  };
+  confirm.onclick = async () => {
+    confirm.disabled = true;
+    cancel.disabled = true;
+    confirm.textContent = "Clearing...";
+    status.textContent = "";
+    try {
+      await api("/world/clear", "POST", { save: keep.checked, label: label.value });
+      if (!store.connected) store.apply({ t: "map", tiles: [], reset: true, done: true });
+      game.view(null);
+      game.fitAll();
+      dismiss();
+    } catch (e) {
+      confirm.disabled = false;
+      cancel.disabled = false;
+      confirm.textContent = "Clear map";
+      status.textContent = (e as Error).message;
+    }
+  };
+  document.addEventListener("keydown", onKey);
+  root.append(modal);
+  cancel.focus();
 }
 
 function showSave(root: HTMLElement, game: Game, save: WorldSave, tiles: WorldTile[]): void {

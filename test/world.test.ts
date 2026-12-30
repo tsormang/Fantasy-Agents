@@ -293,5 +293,35 @@ describe("saved maps", () => {
     const friend = await api("/join", { body: { code: invite.data.code, name: "Friend" } });
     expect((await api("/world/saves", { cookie: friend.cookie, body: { label: "x" } })).status).toBe(403);
     expect((await api("/world/saves/none", { cookie: friend.cookie })).status).toBe(404);
+    expect((await api("/world/clear", { body: {} })).status).toBe(401);
+    expect((await api("/world/clear", { cookie: friend.cookie, body: {} })).status).toBe(403);
+  });
+
+  it("lets the owner clear the live map, optionally saving a copy first", async () => {
+    const m = await setup();
+    await m.send("old", "activity", TOOL);
+    await m.send("old", "idle");
+    const v = await watch("?map=1", m.cookie);
+
+    const cleared = await api("/world/clear", { cookie: m.cookie, body: { save: true, label: "Before restart" } });
+    expect(cleared.status).toBe(200);
+    expect(cleared.data.saveId).toBeTruthy();
+    await tick();
+    expect(v.msgs.some((x) => x.t === "map" && x.reset && x.done && x.tiles.length === 0)).toBe(true);
+    v.ws.close();
+
+    expect(await liveMap(m.cookie)).toEqual([]);
+    const saved = await api(`/world/saves/${cleared.data.saveId}`, { cookie: m.cookie });
+    expect(saved.status).toBe(200);
+    expect(saved.data.save.label).toBe("Before restart");
+    expect(saved.data.tiles.map((t: WorldTile) => t.agentId)).toContain(m.id("old"));
+
+    // New work grows a fresh map and clearing without saving leaves saves untouched.
+    await m.send("fresh", "activity", TOOL);
+    expect(await liveMap(m.cookie)).toHaveLength(1);
+    const plain = await api("/world/clear", { cookie: m.cookie, body: { save: false } });
+    expect(plain.status).toBe(200);
+    expect(plain.data.saveId).toBeNull();
+    expect(await liveMap(m.cookie)).toEqual([]);
   });
 });

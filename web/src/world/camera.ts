@@ -77,8 +77,8 @@ export class Camera {
     this.zoom = Math.max(this.zoom, 1);
   }
 
-  /** Glide towards showing all of `b`. Returns whether the view changed. */
-  fit(b: Bounds, ease: number): boolean {
+  /** Move to show all of `b`, or glide towards it when `ease < 1`. Returns whether the view changed. */
+  fit(b: Bounds, ease = 1): boolean {
     const zoom = Math.max(MIN_ZOOM, crisp(Math.min(2, this.width / (b.right - b.left), this.height / (b.bottom - b.top)), this.dpr));
     const x = (b.left + b.right) / 2;
     const y = (b.top + b.bottom) / 2;

@@ -146,6 +146,7 @@ export class Realm extends DurableObject<Env> {
       if (me.role !== "owner") return err(403, "Owner only");
 
       if (path === "/world/saves" && m === "POST") return await this.createSave(req);
+      if (path === "/world/clear" && m === "POST") return await this.clearMap(req);
       if (path === "/invites" && m === "GET") return this.listInvites();
       if (path === "/invites" && m === "POST") return await this.createInvite(req);
       const inv = path.match(/^\/invites\/([\w-]+)$/);
@@ -731,6 +732,18 @@ export class Realm extends DurableObject<Env> {
     const now = Date.now();
     const id = this.storeSave(cleanName(b.label, 40) || "Saved map", "manual", now);
     return id ? json({ id }) : err(409, "There is no claimed land to save yet");
+  }
+
+  private async clearMap(req: Request): Promise<Response> {
+    const b = await body(req);
+    const now = Date.now();
+    let saveId: string | null = null;
+    this.ctx.storage.transactionSync(() => {
+      if (b.save === true) saveId = this.storeSave(cleanName(b.label, 40) || "Before clear", "manual", now);
+      this.sql.exec("DELETE FROM tiles");
+    });
+    this.broadcast({ t: "map", tiles: [], reset: true, done: true }, MAP_TAG);
+    return json({ ok: true, saveId });
   }
 
   private agents(id?: string): AgentState[] {

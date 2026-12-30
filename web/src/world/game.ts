@@ -3,7 +3,7 @@
 // A frame that would look the same as the last one is not drawn at all, and on a still map the loop itself rests.
 import type { AgentKind, AgentState, WorldTile } from "../../../shared/protocol";
 import { CASTLES, HEX_DIRS, type Hex, LAYOUT, hashText, hexKey } from "../../../shared/world";
-import { textSprite } from "../game/pix";
+import { clearTextSprites, textSprite } from "../game/pix";
 import { observeSize } from "../resize";
 import type { Store } from "../store";
 import { type Bounds, Camera, MAX_ZOOM, MIN_ZOOM, crisp, detailOf, hexAt, hexCenter } from "./camera";
@@ -12,6 +12,7 @@ import { type Fort, type Front, battle, behind, castle, castleFlag, edgeAt, fort
 import { SEA_TILE, border, foam, ground, mist, outline, sea, shallows } from "./ground";
 import { BOX, type Stage, type Theme, isField, landOf, stageOf, variantOf } from "./hex";
 import { AGENT_COLOR, type Look, accentOf, lookOf } from "./looks";
+import { clearSprites } from "./pixel";
 import { type Blit, bedOf, fixtures, motion, objects, sleep } from "./scenery";
 import { alert, chip, ring, shadow, unit } from "./units";
 
@@ -265,7 +266,24 @@ export class Game {
 
   fitAll(): void {
     this.camera.auto = true;
+    if (this.camera.fit(this.bounds, 1)) this.dirty = true;
     this.wake();
+  }
+
+  /** Discard cached surfaces and sprites and repaint the map from scratch. */
+  redraw(): void {
+    clearSprites();
+    clearTextSprites();
+    this.small = document.createElement("canvas");
+    this.base = document.createElement("canvas");
+    this.large = document.createElement("canvas");
+    this.shownPlan = [];
+    this.shownNames = [];
+    this.el.width = 0;
+    this.el.height = 0;
+    this.layout();
+    this.g = this.el.getContext("2d")!;
+    this.rebuild();
   }
 
   // ------------------------------------------------------------------ state
@@ -567,14 +585,13 @@ export class Game {
     }
     if (ts - this.last < FRAME_MS - 1) return;
     const dt = Math.min(0.1, (ts - this.last) / 1000);
-    const first = !this.last;
     this.last = ts;
     this.t += dt;
     for (const [id, u] of [...this.units]) {
       this.walk(u, dt);
       if (u.gone && inside(u)) this.units.delete(id);
     }
-    if (this.camera.auto && this.camera.fit(this.bounds, first ? 1 : Math.min(1, dt * 5))) this.dirty = true;
+    if (this.camera.auto && this.camera.fit(this.bounds, 1)) this.dirty = true;
     if (this.effects !== effectsOn()) {
       this.effects = effectsOn();
       this.dirty = true;
